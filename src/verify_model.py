@@ -23,10 +23,18 @@ def run(processed_dir, models_dir, reports_dir):
     reports_dir = Path(reports_dir)
     loaded = load_model(models_dir)
     reference = load_split(Path(processed_dir) / "reference.csv")
-    expected = pd.read_csv(reports_dir / "reference_predictions.csv", float_precision="round_trip")
+    expected = pd.read_csv(
+        reports_dir / "reference_predictions.csv", float_precision="round_trip"
+    )
     if not np.array_equal(expected[config.ID_COLUMN], reference[config.ID_COLUMN]):
         raise DataValidationError("ID в reference_predictions.csv не совпадают с Reference")
-    selected = read_json(reports_dir / "threshold_selection.json")["selected_threshold"]
+    selection_path = reports_dir / "threshold_selection.json"
+    try:
+        selected = read_json(selection_path, strict=True)["selected_threshold"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise DataValidationError(
+            f"{selection_path} повреждён или не содержит selected_threshold: {error!r}"
+        ) from error
 
     proba = loaded.predict_proba(reference)
     labels = loaded.predict(reference)

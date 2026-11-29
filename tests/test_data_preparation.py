@@ -111,6 +111,21 @@ def test_exact_duplicates_removed_after_normalization(raw):
     assert deduplicated[config.ID_COLUMN].is_monotonic_increasing
 
 
+def test_duplicate_rule_separates_exact_sex_only_and_target_only_copies(processed):
+    base = processed.iloc[[20]]
+    exact = base.assign(ID=2001)
+    sex_only = base.assign(ID=2002, SEX=3 - base[config.SEX_COLUMN])
+    target_only = base.assign(ID=2003, target=1 - base[config.TARGET_COLUMN])
+    df = pd.concat([processed, exact, sex_only, target_only], ignore_index=True)
+    deduplicated, removed = remove_exact_duplicates(df)
+    assert removed == [2001]
+    kept = set(deduplicated[config.ID_COLUMN])
+    assert {21, 2002, 2003} <= kept
+    assert len(deduplicated) == len(processed) + 2
+    labels = deduplicated.set_index(config.ID_COLUMN)[config.TARGET_COLUMN]
+    assert labels[2003] == 1 - labels[21]
+
+
 def test_rows_differing_in_sex_or_target_are_kept(processed):
     deduplicated, removed = remove_exact_duplicates(processed)
     assert removed == []

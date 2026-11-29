@@ -1,5 +1,7 @@
 """Признаки, обучение CatBoost, кросс-валидация, подбор порога и загрузка модели."""
 
+import math
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +22,36 @@ from src.data import feature_groups, group_stratified_folds
 
 class FeatureValidationError(ValueError):
     """Набор входных признаков не соответствует контракту модели."""
+
+
+class ModelMetadataError(FeatureValidationError):
+    """Метаданные модели повреждены или не соответствуют контракту."""
+
+
+def validate_threshold(value):
+    """Возвращает порог как float; допускаются только конечные числа из [0, 1]."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ModelMetadataError(
+            f"Порог должен быть числом, получено {value!r} ({type(value).__name__})"
+        )
+    threshold = float(value)
+    if not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0:
+        raise ModelMetadataError(f"Порог должен быть конечным числом из [0, 1], получено {value!r}")
+    return threshold
+
+
+def _require(mapping, key, where):
+    if not isinstance(mapping, dict):
+        raise ModelMetadataError(f"Раздел {where} должен быть объектом JSON")
+    if key not in mapping:
+        raise ModelMetadataError(f"В метаданных отсутствует ключ {where}.{key}")
+    return mapping[key]
+
+
+def _string_list(value, where):
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ModelMetadataError(f"{where} должен быть списком строк")
+    return list(value)
 
 
 def validate_feature_spec(features, categorical):
@@ -195,27 +227,39 @@ def select_threshold(y_true, proba, reference=config.DEFAULT_THRESHOLD):
 
     Кандидаты — все уникальные значения вероятностей; класс 1 назначается при
     proba >= порога. При равном F1 выбирается порог, ближайший к 0,5, а при
-    равном расстоянии — больший из них.
+    равном расстоянии — больший из них. F1 и расстояния сравниваются точно:
+    F1 — как дроби целых счётчиков, расстояния — как рациональные значения float.
     """
-    y_true = np.asarray(y_true).astype("int64")
+    y_true = np.asarray(y_true)
     proba = np.asarray(proba, dtype="float64")
-    if len(y_true) != len(proba) or not np.all(np.isfinite(proba)):
-        raise FeatureValidationError("OOF-вероятности некорректны")
+    if y_true.ndim != 1 or proba.ndim != 1 or len(y_true) != len(proba):
+        raise FeatureValidationError("Метки и вероятности должны быть одномерными и одной длины")
+    if len(proba) == 0:
+        raise FeatureValidationError("Для подбора порога нужны непустые OOF-прогнозы")
+    if not np.all(np.isfinite(proba)) or proba.min() < 0 or proba.max() > 1:
+        raise FeatureValidationError("OOF-вероятности должны быть конечными и лежать в [0, 1]")
+    if not set(np.unique(y_true).tolist()) <= {config.NEGATIVE_CLASS, config.POSITIVE_CLASS}:
+        raise FeatureValidationError("Целевые метки должны принимать значения 0 и 1")
+    y_true = y_true.astype("int64")
     positives = int(y_true.sum())
     if positives == 0:
         raise FeatureValidationError("Для подбора порога нужен хотя бы один объект класса 1")
+    validate_threshold(reference)
     order = np.argsort(-proba, kind="mergesort")
     sorted_proba = proba[order]
     true_positive = np.cumsum(y_true[order])
     last = np.r_[np.flatnonzero(np.diff(sorted_proba)), len(sorted_proba) - 1]
     candidates = sorted_proba[last]
-    predicted_positive = last + 1
-    f1_values = 2 * true_positive[last] / (predicted_positive + positives)
+    numerator = 2 * true_positive[last]
+    denominator = last + 1 + positives
+    f1_values = numerator / denominator
 
-    best = np.flatnonzero(f1_values == f1_values.max())
-    distance = np.abs(candidates[best] - reference)
-    closest = best[distance == distance.min()]
-    chosen = closest[np.argmax(candidates[closest])]
+    top = int(np.argmax(f1_values))
+    # Равенство дробей a/b == c/d без округления: a * d == c * b.
+    best = np.flatnonzero(numerator * denominator[top] == numerator[top] * denominator)
+    distance = [abs(Fraction(float(candidates[i])) - Fraction(reference)) for i in best]
+    nearest = min(distance)
+    chosen = max((i for i, d in zip(best, distance) if d == nearest), key=lambda i: candidates[i])
     threshold = float(candidates[chosen])
 
     labels_default = predict_labels(proba, reference)
@@ -257,14 +301,18 @@ class LoadedModel:
     def __init__(self, model, metadata):
         self.model = model
         self.metadata = metadata
-        features = metadata["features"]
-        self.features = list(features["order"])
-        self.categorical = list(features["categorical"])
-        self.threshold = float(metadata["threshold"]["value"])
-        if metadata["threshold"]["rule"] != config.THRESHOLD_RULE:
-            raise FeatureValidationError(
-                f"Неизвестное правило порога: {metadata['threshold']['rule']}"
-            )
+        if not isinstance(metadata, dict):
+            raise ModelMetadataError("Метаданные модели должны быть объектом JSON")
+        features = _require(metadata, "features", "metadata")
+        self.features = _string_list(_require(features, "order", "features"), "features.order")
+        self.categorical = _string_list(
+            _require(features, "categorical", "features"), "features.categorical"
+        )
+        threshold = _require(metadata, "threshold", "metadata")
+        self.threshold = validate_threshold(_require(threshold, "value", "threshold"))
+        rule = _require(threshold, "rule", "threshold")
+        if rule != config.THRESHOLD_RULE:
+            raise ModelMetadataError(f"Неизвестное правило порога: {rule!r}")
         validate_feature_spec(self.features, self.categorical)
         if list(model.feature_names_) != self.features:
             raise FeatureValidationError(
@@ -297,6 +345,10 @@ def load_model(models_dir=config.MODELS_DIR):
             raise FileNotFoundError(
                 f"Артефакт модели не найден: {path}. Сначала выполните python -m src.train."
             )
+    try:
+        metadata = read_json(metadata_path, strict=True)
+    except ValueError as error:  # JSONDecodeError и константы NaN/Infinity
+        raise ModelMetadataError(f"Файл {metadata_path} не является корректным JSON: {error}") from error
     model = CatBoostClassifier()
     model.load_model(str(model_path), format="cbm")
-    return LoadedModel(model, read_json(metadata_path))
+    return LoadedModel(model, metadata)

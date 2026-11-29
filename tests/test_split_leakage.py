@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from src import config
+from src import config, modeling
 from src.data import feature_groups, load_split, split_dataset
 from src.modeling import cross_validate, cv_folds, prepare_features
 from tests.synthetic import FAST_PARAMS, make_processed
@@ -86,6 +86,29 @@ def test_oof_predictions_are_complete_and_out_of_fold(large):
         assert (oof["fold"].iloc[valid_idx] == fold).all()
         assert folds[fold]["fit_rows"] == len(fit_idx)
         assert folds[fold]["valid_rows"] == len(valid_idx)
+
+
+def test_cross_validation_fits_only_on_fold_training_part(large, monkeypatch):
+    train = split_dataset(large)["train"]
+    groups = dict(zip(train[config.ID_COLUMN], feature_groups(train)))
+    fitted_ids = []
+    original_fit = modeling.fit_model
+
+    def recording_fit(fit_part, *args, **kwargs):
+        fitted_ids.append(fit_part[config.ID_COLUMN].tolist())
+        return original_fit(fit_part, *args, **kwargs)
+
+    monkeypatch.setattr(modeling, "fit_model", recording_fit)
+    _, oof = cross_validate(train, FAST_PARAMS)
+    folds = cv_folds(train)
+    assert len(fitted_ids) == len(folds)
+    ids = train[config.ID_COLUMN].to_numpy()
+    for fold, ((fit_idx, valid_idx), used) in enumerate(zip(folds, fitted_ids)):
+        assert sorted(used) == sorted(ids[fit_idx].tolist())
+        valid_ids = set(oof.loc[oof["fold"] == fold, config.ID_COLUMN])
+        assert valid_ids == set(ids[valid_idx].tolist())
+        assert not valid_ids & set(used)
+        assert not {groups[i] for i in valid_ids} & {groups[i] for i in used}
 
 
 @pytest.mark.skipif(not (config.PROCESSED_DIR / "train.csv").is_file(),

@@ -6,7 +6,7 @@ import pytest
 
 from src import config
 from src.data import load_raw_dataset, normalize_dataset, remove_exact_duplicates, split_dataset
-from src.modeling import cv_folds, prepare_features, select_threshold
+from src.modeling import FeatureValidationError, cv_folds, prepare_features, select_threshold
 from tests.synthetic import make_processed
 
 
@@ -79,3 +79,38 @@ def test_threshold_rule_includes_equal_probability():
     result = select_threshold(y, proba)
     assert result["selected_threshold"] == 0.7
     assert result["f1_at_selected"] == 1.0
+
+
+def test_threshold_tie_uses_exact_distance_to_half():
+    # Оба крайних порога дают F1 = 2/3; в float |p - 0.5| округляются одинаково,
+    # но 0.12500000000000003 точно ближе к 0.5, чем 0.875.
+    y = np.array([1, 0, 0, 1])
+    proba = np.array([0.875, 0.6, 0.4, 0.12500000000000003])
+    assert abs(proba[0] - 0.5) == abs(proba[3] - 0.5)
+    result = select_threshold(y, proba)
+    assert result["tied_best_candidates"] == 2
+    assert result["selected_threshold"] == 0.12500000000000003
+    assert result["f1_at_selected"] == pytest.approx(2 / 3)
+
+
+def test_equal_probabilities_form_one_candidate():
+    result = select_threshold(np.array([1, 0]), np.array([0.7, 0.7]))
+    assert result["candidates"] == 1
+    assert result["selected_threshold"] == 0.7
+    assert result["f1_at_selected"] == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize("y, proba, message", [
+    ([1, 0], [0.5, np.nan], "конечными"),
+    ([1, 0], [0.5, np.inf], "конечными"),
+    ([1, 0], [0.5, 1.5], r"\[0, 1\]"),
+    ([1, 0], [-0.1, 0.5], r"\[0, 1\]"),
+    ([1, 0, 1], [0.5, 0.4], "одной длины"),
+    ([[1, 0]], [[0.5, 0.4]], "одномерными"),
+    ([], [], "непустые"),
+    ([1, 2], [0.5, 0.4], "0 и 1"),
+    ([0, 0], [0.5, 0.4], "класса 1"),
+])
+def test_threshold_selection_rejects_invalid_input(y, proba, message):
+    with pytest.raises(FeatureValidationError, match=message):
+        select_threshold(np.array(y), np.array(proba, dtype="float64"))

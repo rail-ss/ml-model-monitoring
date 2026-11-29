@@ -49,8 +49,16 @@ def write_json(path, data):
     path.write_text(text + "\n", encoding="utf-8")
 
 
-def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+def _reject_constant(name):
+    raise ValueError(f"недопустимая константа JSON {name}")
+
+
+def read_json(path, strict=False):
+    """Читает JSON; при strict=True отклоняет NaN, Infinity и -Infinity."""
+    text = Path(path).read_text(encoding="utf-8")
+    if strict:
+        return json.loads(text, parse_constant=_reject_constant)
+    return json.loads(text)
 
 
 def environment_versions():
