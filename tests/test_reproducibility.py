@@ -6,7 +6,13 @@ import pytest
 
 from src import config
 from src.data import load_raw_dataset, normalize_dataset, remove_exact_duplicates, split_dataset
-from src.modeling import FeatureValidationError, cv_folds, prepare_features, select_threshold
+from src.modeling import (
+    FeatureValidationError,
+    ModelMetadataError,
+    cv_folds,
+    prepare_features,
+    select_threshold,
+)
 from tests.synthetic import make_processed
 
 
@@ -114,3 +120,32 @@ def test_equal_probabilities_form_one_candidate():
 def test_threshold_selection_rejects_invalid_input(y, proba, message):
     with pytest.raises(FeatureValidationError, match=message):
         select_threshold(np.array(y), np.array(proba, dtype="float64"))
+
+
+@pytest.mark.parametrize("reference", [0.25, np.float16(0.25), np.float32(0.25), np.float64(0.25)])
+def test_threshold_selection_accepts_numpy_scalar_reference(reference):
+    result = select_threshold(np.array([0, 1]), np.array([0.1, 0.9]), reference=reference)
+    assert result["selected_threshold"] == 0.9
+    assert type(result["default_threshold"]) is float
+    assert result["default_threshold"] == 0.25
+    assert "|порог - 0.25|" in result["tie_break"]
+
+
+def test_threshold_tie_uses_given_reference():
+    # Пороги 0.9 и 0.45 дают одинаковый F1 = 2/3: к 0.5 ближе 0.45, к 0.8 — 0.9.
+    y = np.array([1, 0, 0, 1])
+    proba = np.array([0.9, 0.6, 0.5, 0.45])
+    default = select_threshold(y, proba)
+    assert default["selected_threshold"] == 0.45
+    assert "|порог - 0.5|" in default["tie_break"]
+    shifted = select_threshold(y, proba, reference=np.float32(0.8))
+    assert shifted["tied_best_candidates"] == 2
+    assert shifted["selected_threshold"] == 0.9
+    assert shifted["default_threshold"] == float(np.float32(0.8))
+    assert shifted["f1_at_selected"] == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize("reference", [True, "0.5", None, [0.5], np.nan, np.inf, 1.5, -0.1])
+def test_threshold_selection_rejects_invalid_reference(reference):
+    with pytest.raises(ModelMetadataError, match="Порог должен быть"):
+        select_threshold(np.array([0, 1]), np.array([0.1, 0.9]), reference=reference)

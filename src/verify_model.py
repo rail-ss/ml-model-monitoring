@@ -14,7 +14,7 @@ import pandas as pd
 from src import config
 from src.artifacts import read_json, write_json
 from src.data import DataValidationError, load_split
-from src.modeling import FeatureValidationError, load_model
+from src.modeling import FeatureValidationError, ModelMetadataError, load_model, validate_threshold
 
 TOLERANCE = 1e-12
 
@@ -35,6 +35,19 @@ def run(processed_dir, models_dir, reports_dir):
         raise DataValidationError(
             f"{selection_path} повреждён или не содержит selected_threshold: {error!r}"
         ) from error
+    # Порог отчёта проверяется до инференса: обычное сравнение float с bool
+    # (0.0 == False) дало бы ложное совпадение.
+    try:
+        selected = validate_threshold(selected)
+    except ModelMetadataError as error:
+        raise DataValidationError(
+            f"{selection_path}: недопустимый selected_threshold: {error}"
+        ) from error
+    if loaded.threshold != selected:
+        raise DataValidationError(
+            f"Порог модели {loaded.threshold!r} из метаданных не совпадает "
+            f"с selected_threshold {selected!r} в {selection_path}"
+        )
 
     proba = loaded.predict_proba(reference)
     labels = loaded.predict(reference)

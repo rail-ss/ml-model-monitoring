@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from src import config
@@ -199,12 +200,114 @@ def test_non_finite_threshold_in_memory_is_rejected(trained, value):
         LoadedModel(model, metadata)
 
 
-def test_corrupted_metadata_json_is_rejected(trained, tmp_path):
-    _, _, root = trained
+def _write_verification_inputs(root, splits, model_threshold, selected):
+    """Полный набор артефактов для verify_model; selected пишется в JSON как есть."""
+    metadata_path = root / "models" / config.METADATA_FILE_NAME
+    metadata = read_json(metadata_path)
+    metadata["threshold"]["value"] = model_threshold
+    write_json(metadata_path, metadata)
+    save_splits({"reference": splits["reference"]}, root / "processed")
+    loaded = load_model(root / "models")
+    reference = load_split(root / "processed" / "reference.csv")
+    proba = loaded.predict_proba(reference)
+    pd.DataFrame({
+        config.ID_COLUMN: reference[config.ID_COLUMN],
+        "proba": proba,
+        "prediction": predict_labels(proba, model_threshold),
+    }).to_csv(root / "reports" / "reference_predictions.csv", index=False)
+    (root / "reports" / "threshold_selection.json").write_text(
+        json.dumps({"selected_threshold": selected}), encoding="utf-8"
+    )
+
+
+def _verify_args(root):
+    return ["--models-dir", str(root / "models"), "--processed-dir", str(root / "processed"),
+            "--reports-dir", str(root / "reports")]
+
+
+@pytest.fixture
+def verifiable(trained):
+    _, splits, root = trained
+    (root / "reports").mkdir()
+    return splits, root
+
+
+def test_corrupted_metadata_json_is_rejected(verifiable, capsys):
+    splits, root = verifiable
+    _write_verification_inputs(root, splits, THRESHOLD, THRESHOLD)
+    # Все остальные артефакты корректны: до повреждения проверка проходит.
+    assert verify_main(_verify_args(root)) == 0
+    capsys.readouterr()
     metadata_path = root / "models" / config.METADATA_FILE_NAME
     metadata_path.write_text('{"threshold": {"value": 0.5', encoding="utf-8")
     with pytest.raises(ModelMetadataError, match="корректным JSON"):
         load_model(root / "models")
-    code = verify_main(["--models-dir", str(root / "models"),
-                        "--processed-dir", str(tmp_path), "--reports-dir", str(tmp_path)])
-    assert code == 1
+    assert verify_main(_verify_args(root)) == 1
+    stderr = capsys.readouterr().err
+    assert config.METADATA_FILE_NAME in stderr
+    assert "не является корректным JSON" in stderr
+    assert "reference.csv" not in stderr
+
+
+@pytest.mark.parametrize("threshold", [0.0, 0.3, 1.0])
+def test_verify_accepts_matching_threshold(verifiable, threshold):
+    splits, root = verifiable
+    _write_verification_inputs(root, splits, threshold, threshold)
+    assert verify_main(_verify_args(root)) == 0
+    result = read_json(root / "reports" / "model_verification.json")["separate_process"]
+    assert result["passed"] and result["threshold_from_metadata"] == threshold
+
+
+@pytest.mark.parametrize("model_threshold, selected, message", [
+    (0.0, False, "числом"),
+    (1.0, True, "числом"),
+    (0.0, 0, None),
+    (THRESHOLD, str(THRESHOLD), "числом"),
+    (THRESHOLD, None, "числом"),
+    (THRESHOLD, [THRESHOLD], "числом"),
+    (THRESHOLD, 1.5, "конечным"),
+    (THRESHOLD, -0.1, "конечным"),
+    (THRESHOLD, 0.3, "не совпадает"),
+    (0.0, 1e-300, "не совпадает"),
+])
+def test_verify_rejects_invalid_or_mismatched_threshold(verifiable, monkeypatch, capsys,
+                                                        model_threshold, selected, message):
+    splits, root = verifiable
+    _write_verification_inputs(root, splits, model_threshold, selected)
+    if message is None:
+        # Целое 0 в JSON — допустимое число, равное порогу 0.0.
+        assert verify_main(_verify_args(root)) == 0
+        return
+
+    def no_inference(*args, **kwargs):
+        pytest.fail("прогноз выполнен при недопустимом пороге")
+
+    monkeypatch.setattr(LoadedModel, "predict_proba", no_inference)
+    monkeypatch.setattr(LoadedModel, "predict", no_inference)
+    assert verify_main(_verify_args(root)) == 1
+    stderr = capsys.readouterr().err
+    assert "selected_threshold" in stderr and message in stderr
+    assert not (root / "reports" / "model_verification.json").exists()
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_verify_rejects_non_finite_selected_threshold(verifiable, capsys, token):
+    splits, root = verifiable
+    _write_verification_inputs(root, splits, THRESHOLD, THRESHOLD)
+    (root / "reports" / "threshold_selection.json").write_text(
+        f'{{"selected_threshold": {token}}}', encoding="utf-8"
+    )
+    assert verify_main(_verify_args(root)) == 1
+    assert "threshold_selection.json" in capsys.readouterr().err
+
+
+def test_verify_cli_rejects_boolean_threshold(verifiable):
+    splits, root = verifiable
+    _write_verification_inputs(root, splits, 0.0, False)
+    completed = subprocess.run(
+        [sys.executable, "-m", "src.verify_model", *_verify_args(root)],
+        cwd=config.PROJECT_ROOT, capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 1
+    assert "недопустимый selected_threshold" in completed.stderr
+    assert "числом" in completed.stderr

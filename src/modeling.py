@@ -226,8 +226,9 @@ def select_threshold(y_true, proba, reference=config.DEFAULT_THRESHOLD):
     """Порог, максимизирующий F1 класса 1 на объединённых OOF-прогнозах.
 
     Кандидаты — все уникальные значения вероятностей; класс 1 назначается при
-    proba >= порога. При равном F1 выбирается порог, ближайший к 0,5, а при
-    равном расстоянии — больший из них. F1 и расстояния сравниваются точно:
+    proba >= порога. При равном F1 выбирается порог, ближайший к исходному
+    reference (по умолчанию 0,5), а при равном расстоянии — больший из них.
+    F1 и расстояния сравниваются точно:
     F1 — как дроби целых счётчиков, расстояния — как рациональные значения float.
     """
     y_true = np.asarray(y_true)
@@ -244,7 +245,7 @@ def select_threshold(y_true, proba, reference=config.DEFAULT_THRESHOLD):
     positives = int(y_true.sum())
     if positives == 0:
         raise FeatureValidationError("Для подбора порога нужен хотя бы один объект класса 1")
-    validate_threshold(reference)
+    reference = validate_threshold(reference)
     order = np.argsort(-proba, kind="mergesort")
     sorted_proba = proba[order]
     true_positive = np.cumsum(y_true[order])
@@ -271,7 +272,9 @@ def select_threshold(y_true, proba, reference=config.DEFAULT_THRESHOLD):
     return {
         "method": "перебор всех уникальных OOF-вероятностей как порогов",
         "threshold_rule": config.THRESHOLD_RULE,
-        "tie_break": "максимальный F1; затем минимальное |порог - 0.5|; затем больший порог",
+        "tie_break": (
+            f"максимальный F1; затем минимальное |порог - {reference!r}|; затем больший порог"
+        ),
         "candidates": int(len(candidates)),
         "tied_best_candidates": int(len(best)),
         "default_threshold": float(reference),
