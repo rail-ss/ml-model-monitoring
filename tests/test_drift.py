@@ -9,7 +9,7 @@ from sklearn.metrics import f1_score
 
 from src import config
 from src.artifacts import read_json, sha256_file
-from src.data import load_split, save_splits, split_dataset
+from src.data import load_split
 from src.drift import (
     DriftParameterError,
     check_nested,
@@ -28,11 +28,10 @@ from src.drift import (
     target_drift_counts,
 )
 from src.generate_drift import main as drift_main, run as run_drift
-from src.modeling import fit_model, load_model, predict_labels, save_model
-from src.train import build_metadata
-from tests.synthetic import FAST_PARAMS, make_processed
+from src.modeling import load_model, predict_labels
+from tests.synthetic import DRIFT_THRESHOLD, make_processed
 
-THRESHOLD = 0.37
+THRESHOLD = DRIFT_THRESHOLD
 LEVELS = list(config.CORRUPTION_LEVELS.items())
 CURRENT_PATH = config.PROCESSED_DIR / "current.csv"
 HAS_CURRENT = CURRENT_PATH.is_file()
@@ -322,19 +321,6 @@ def test_f1_drop_sign_and_min_drop():
     assert not meets_min_drop(0.0299)
     assert not meets_min_drop(-0.05)
     assert config.MIN_F1_DROP == 0.03
-
-
-@pytest.fixture
-def drift_inputs(tmp_path):
-    """Синтетическая модель с порогом THRESHOLD и current.csv в отдельном каталоге."""
-    splits = split_dataset(make_processed(n=1500, seed=21, repeated=10))
-    model = fit_model(splits["train"], FAST_PARAMS)
-    preparation = {"dataset": {"sha256": "synthetic"}, "split": {"method": "test"}}
-    metadata = build_metadata(model, preparation, {"selected_threshold": THRESHOLD},
-                              FAST_PARAMS, len(splits["train"]), 0.0)
-    save_model(model, metadata, tmp_path / "models")
-    save_splits({"current": splits["current"]}, tmp_path / "processed")
-    return tmp_path
 
 
 def _run(root, **kwargs):
