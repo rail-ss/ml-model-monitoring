@@ -100,3 +100,19 @@ CATBOOST_PARAMS = {
 
 MODEL_FILE_NAME = "catboost_model.cbm"
 METADATA_FILE_NAME = "model_metadata.json"
+
+# Сценарии дрейфа: формируются из Current, Reference не изменяется.
+DRIFT_DATA_DIR = PROCESSED_DIR / "drift"
+DRIFT_REPORTS_DIR = REPORTS_DIR / "drift"
+DEFAULT_AGE_SHIFT = 5
+DEFAULT_TARGET_RATE = 0.40
+DEFAULT_CORRUPTION_RATE = 0.50
+# Допустимый возраст после сдвига; значения вне диапазона отклоняются, а не обрезаются.
+AGE_VALID_RANGE = (18, 120)
+RANDOM_STATE_MAX = 2**32 - 1
+CORRUPTION_VALUE = 0
+CORRUPTION_LEVELS = {"E0": 0.0, "E1": 0.25, "E2": 0.5, "E3": 0.75, "E4": 1.0}
+# Варианты искажения: сначала только PAY_0, расширение — только если PAY_0
+# ни на одном уровне не даёт снижения F1 на MIN_F1_DROP.
+CORRUPTION_VARIANTS = {"pay0": ["PAY_0"], "pay_all": PAY_STATUS_COLUMNS}
+MIN_F1_DROP = 0.03

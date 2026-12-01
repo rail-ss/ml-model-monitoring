@@ -44,3 +44,7 @@ def make_processed(n=400, seed=0, repeated=6):
 
 def to_raw(processed):
     return processed.rename(columns={config.TARGET_COLUMN: config.RAW_TARGET_COLUMN})
+
+
+# Порог синтетической модели в тестах сценариев дрейфа.
+DRIFT_THRESHOLD = 0.37
