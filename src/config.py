@@ -116,3 +116,11 @@ CORRUPTION_LEVELS = {"E0": 0.0, "E1": 0.25, "E2": 0.5, "E3": 0.75, "E4": 1.0}
 # ни на одном уровне не даёт снижения F1 на MIN_F1_DROP.
 CORRUPTION_VARIANTS = {"pay0": ["PAY_0"], "pay_all": PAY_STATUS_COLUMNS}
 MIN_F1_DROP = 0.03
+
+# Мониторинг дрейфа Evidently: единые технические пороги обнаружения для всех сравнений.
+# Это пороги обнаружения изменений распределений, а не пороги деградации качества модели.
+EVIDENTLY_REPORTS_DIR = REPORTS_DIR / "evidently"
+DRIFT_METHOD = "psi"
+FEATURE_DRIFT_THRESHOLD = 0.1
+DATASET_DRIFT_SHARE = 0.5
+TARGET_DRIFT_THRESHOLD = 0.1
