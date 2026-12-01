@@ -87,6 +87,28 @@ def test_di_interpretation_bounds(di, expected):
     assert fairness.interpret_di(di) == expected
 
 
+@pytest.mark.parametrize("women, men, expected", [
+    ((3, 5), (3, 4), "within_range"),            # DI = 0.8 точно; во float 0.7999999999999999
+    ((5, 6), (2, 3), "within_range"),            # DI = 1.25 точно; во float 1.2500000000000002
+    ((799, 1000), (1, 1), "unfavorable_to_women"),   # 0.799
+    ((5, 6), (666, 1000), "unfavorable_to_men"),     # 1.2513
+    ((3, 5), (4, 5), "unfavorable_to_women"),        # 0.75
+    ((4, 5), (3, 5), "unfavorable_to_men"),          # 1.3333
+    ((0, 2), (1, 2), "unfavorable_to_women"),        # DI = 0 определён
+])
+def test_di_bounds_are_exact_for_group_counts(women, men, expected):
+    # (прогнозов класса 0, Support) каждой группы; категория DI — по точным счётчикам.
+    sex, y_pred = [], []
+    for code, (selected, support) in ((2, women), (1, men)):
+        sex += [code] * support
+        y_pred += [0] * selected + [1] * (support - selected)
+    groups = fairness.group_metrics(y_pred, y_pred, sex)
+    metrics = fairness.fairness_metrics(groups)
+    # Числовой формат DI прежний: отношение Selection Rate во float.
+    assert metrics["di"] == groups["women"]["selection_rate"] / groups["men"]["selection_rate"]
+    assert metrics["di_interpretation"] == expected
+
+
 def test_zero_denominators_give_undefined_metrics():
     # Женщины: нет фактических дефолтов -> TPR не определён; мужчины: все прогнозы — дефолт,
     # нет фактических недефолтов -> FPR не определён, Selection Rate = 0 -> DI не определён.
@@ -345,6 +367,58 @@ def test_failure_while_saving_keeps_previous_reports(project, tmp_path, monkeypa
     assert fairness.main(_args(project["root"], out=out)) == 1
     assert "диск заполнен" in capsys.readouterr().err
     assert {path.name: sha256_file(path) for path in out.iterdir()} == previous
+
+
+def _reject_and_keep_previous(project, tmp_path, capsys, reports, message):
+    out = _copy(project, tmp_path, "fairness")
+    previous = {path.name: sha256_file(path) for path in out.iterdir()}
+    assert fairness.main(_args(project["root"], out=out, reports=reports)) == 1
+    assert message in capsys.readouterr().err
+    assert {path.name: sha256_file(path) for path in out.iterdir()} == previous
+
+
+def test_main_s3_without_f1_drop_is_rejected(project, tmp_path, capsys):
+    # Штатный генератор с corruption_rate = 0: основной S3 — E0 без снижения F1.
+    root = project["root"]
+    generate_drift.run(root / "processed", root / "models", tmp_path / "drift",
+                       tmp_path / "drift_reports", raw_path=root / "missing.xls",
+                       corruption_rate=0)
+    main_s3 = read_json(tmp_path / "drift_reports" / "degradation_experiment.json")["main_s3"]
+    assert (main_s3["same_data_as_level"], main_s3["f1_drop"]) == ("E0", 0.0)
+    assert main_s3["meets_min_f1_drop"] is False
+    _reject_and_keep_previous(project, tmp_path, capsys, tmp_path / "drift_reports",
+                              "Основной S3 не подтверждает снижение F1")
+
+
+@pytest.mark.parametrize("field, change", [
+    ("f1_drop", lambda value: value + 0.01),
+    ("meets_min_f1_drop", lambda value: not value),
+    ("min_f1_drop", lambda value: 1.0),  # записанный meets_min_f1_drop = true противоречит
+])
+def test_contradictory_main_s3_record_is_rejected(project, tmp_path, capsys, field, change):
+    reports = _copy(project, tmp_path, "drift_reports")
+    degradation = read_json(reports / "degradation_experiment.json")
+    record = degradation if field == "min_f1_drop" else degradation["main_s3"]
+    record[field] = change(record[field])
+    write_json(reports / "degradation_experiment.json", degradation)
+    _reject_and_keep_previous(project, tmp_path, capsys, reports, "противоречит")
+
+
+@pytest.mark.parametrize("damage", [lambda line: line[:-1], lambda line: [*line, "лишнее"]])
+def test_csv_row_with_wrong_number_of_cells_is_rejected(project, tmp_path, damage):
+    staging = _copy(project, tmp_path, "fairness")
+    result = read_json(staging / fairness.REPORT_FILE_NAME)
+    path = staging / fairness.GROUP_FILE_NAME
+    with open(path, encoding="utf-8", newline="") as stream:
+        table = list(csv.reader(stream))
+    table[1] = damage(table[1])
+    with open(path, "w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, lineterminator="\n").writerows(table)
+    # SHA-256 согласован с JSON: ошибку должна обнаружить проверка строк CSV.
+    result["outputs"][fairness.GROUP_FILE_NAME]["sha256"] = sha256_file(path)
+    write_json(staging / fairness.REPORT_FILE_NAME, result)
+    with pytest.raises(fairness.DriftOutputError, match="не согласован"):
+        fairness.verify_staged(staging, result)
 
 
 @pytest.mark.skipif(not HAS_PROJECT_ARTIFACTS, reason="данные, модель и сценарии проекта не сформированы")

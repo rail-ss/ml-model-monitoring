@@ -22,6 +22,7 @@ import math
 import shutil
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 import matplotlib
@@ -41,9 +42,11 @@ from src.artifacts import (  # noqa: E402
     write_json,
 )
 from src.data import DataValidationError, load_split  # noqa: E402
+from src.drift import f1_drop, meets_min_drop  # noqa: E402
 from src.generate_drift import DriftOutputError, replace_output_set  # noqa: E402
 from src.modeling import FeatureValidationError, load_model  # noqa: E402
 from src.monitor_drift import (  # noqa: E402
+    DEGRADATION_REPORT,
     MAIN_SCENARIOS,
     SCENARIOS_REPORT,
     MonitoringInputError,
@@ -173,10 +176,15 @@ def group_metrics(y_true, y_pred, sex):
 
 
 def interpret_di(di):
-    """Правило четырёх пятых; границы 0.8 и 1.25 входят в допустимый диапазон."""
+    """Правило четырёх пятых; границы 0.8 и 1.25 входят в допустимый диапазон.
+
+    Сравнение выполняется в рациональных числах: границы — точные 4/5 и 5/4, DI может быть
+    передан точной дробью Fraction, тогда погрешность float на границах не возникает.
+    """
     if di is None:
         return None
-    lower, upper = config.DI_RANGE
+    di = Fraction(di)
+    lower, upper = (Fraction(str(bound)) for bound in config.DI_RANGE)
     if di < lower:
         return "unfavorable_to_women"
     if di > upper:
@@ -210,10 +218,14 @@ def fairness_metrics(groups):
         di = None
     else:
         di = compared["selection_rate"] / base["selection_rate"]
+    # Категория DI — по целочисленным счётчикам: (A / B) / (C / D) = A·D / (B·C).
+    exact_di = None if di is None else Fraction(
+        compared["predicted_non_defaults"] * base["support"],
+        compared["support"] * base["predicted_non_defaults"])
     return {
         "dpd": dpd,
         "di": di,
-        "di_interpretation": interpret_di(di),
+        "di_interpretation": interpret_di(exact_di),
         "tpr_difference": difference("tpr_difference", "tpr"),
         "fpr_difference": difference("fpr_difference", "fpr"),
         "undefined_reasons": reasons,
@@ -312,6 +324,9 @@ def fairness_settings(threshold):
             "name": "правило четырёх пятых",
             "range": [lower, upper],
             "bounds_inclusive": True,
+            "exact_comparison": ("категория определяется по целочисленным счётчикам групп в "
+                                 "рациональных числах: DI = A·D / (B·C), где A и B — прогнозы "
+                                 "класса 0 и Support женщин, C и D — мужчин"),
             "interpretations": DI_INTERPRETATIONS,
             "note": ("эвристический аналитический ориентир, а не юридический критерий "
                      "и не доказательство справедливости или дискриминации"),
@@ -449,7 +464,8 @@ def plot_comparison(samples, path):
     fig.suptitle("Fairness по SEX: женщины относительно мужчин, Reference и сценарии S0–S3",
                  color=TEXT_COLOR, fontsize=12)
     fig.supxlabel(
-        "Selection Rate, DPD и DI — доля прогнозов класса 0 (нет дефолта); "
+        "Selection Rate — доля прогнозов класса 0 (нет дефолта); DPD — разность Selection Rate "
+        "женщин и мужчин; DI — отношение Selection Rate женщин к Selection Rate мужчин.\n"
         "TPR и FPR — положительный класс 1 (дефолт). н/д — показатель не определён.",
         color=MUTED_COLOR, fontsize=8)
     fig.savefig(path, dpi=120, metadata={"Software": None})
@@ -492,6 +508,7 @@ def verify_staged(staging, result):
                                 (SUMMARY_FILE_NAME, SUMMARY_COLUMNS, summary_rows)):
         table = _read_table(staging / name)
         if table[0] != columns or len(table) - 1 != len(rows) or not all(
+                len(line) == len(columns) for line in table[1:]) or not all(
                 _numbers_match(cell, row[column])
                 for line, row in zip(table[1:], rows) for cell, column in zip(line, columns)):
             raise DriftOutputError(f"{name} не согласован с {REPORT_FILE_NAME}")
@@ -518,6 +535,39 @@ def _check_scenario_quality(name, evaluation, metrics):
         )
 
 
+def _check_main_s3_degradation(degradation, f1_s0, f1_s3):
+    """Основной S3 снижает F1 относительно S0 не менее min_f1_drop из эксперимента."""
+    try:
+        main, min_drop = degradation["main_s3"], degradation["min_f1_drop"]
+        recorded_drop, recorded_meets = main["f1_drop"], main["meets_min_f1_drop"]
+    except (KeyError, TypeError) as error:
+        raise MonitoringInputError(
+            f"{DEGRADATION_REPORT}: нет {error}; повторите python -m src.generate_drift"
+        ) from error
+    if isinstance(min_drop, bool) or not isinstance(min_drop, (int, float)) or min_drop <= 0:
+        raise MonitoringInputError(
+            f"{DEGRADATION_REPORT}: min_f1_drop {min_drop!r} должен быть положительным числом")
+    drop = f1_drop(f1_s0, f1_s3)
+    meets = meets_min_drop(drop, min_drop)
+    if (isinstance(recorded_drop, bool) or not isinstance(recorded_drop, (int, float))
+            or not math.isclose(recorded_drop, drop, rel_tol=0, abs_tol=1e-12)
+            or recorded_meets is not meets):
+        raise FairnessResultError(
+            f"{DEGRADATION_REPORT}: main_s3 противоречит прогнозам модели: F1(S0) - F1(S3) = "
+            f"{drop!r}, условие снижения не менее {min_drop!r} — {meets}; записано f1_drop "
+            f"{recorded_drop!r}, meets_min_f1_drop {recorded_meets!r}"
+        )
+    if not meets:
+        raise MonitoringInputError(
+            f"Основной S3 не подтверждает снижение F1: F1(S0) - F1(S3) = {drop:.4f} меньше "
+            f"min_f1_drop {min_drop} из {DEGRADATION_REPORT} (вариант {main['variant']}, "
+            f"corruption_rate {main['corruption_rate']}). Для оценки Fairness нужен S3 "
+            "с подтверждённым снижением F1: сформируйте сценарии python -m src.generate_drift "
+            "с параметрами эксперимента деградации"
+        )
+    return {"min_f1_drop": min_drop, "meets_min_f1_drop": meets}
+
+
 def _sample_record(plan, evaluation):
     record = {key: plan[key] for key in ("type", "description", "parameters",
                                          "changed_features")}
@@ -538,6 +588,7 @@ def run(processed_dir=config.PROCESSED_DIR, models_dir=config.MODELS_DIR,
     if loaded.threshold != inputs["model"]["threshold"]:
         raise FairnessResultError("Порог загруженной модели не совпадает с метаданными")
     scenarios = read_json(Path(drift_reports_dir) / SCENARIOS_REPORT, strict=True)
+    degradation = read_json(Path(drift_reports_dir) / DEGRADATION_REPORT, strict=True)
     plans = {plan["id"]: plan for plan in inputs["plans"] if plan["kind"] == "scenario"}
 
     reference = inputs["reference"]
@@ -561,6 +612,9 @@ def run(processed_dir=config.PROCESSED_DIR, models_dir=config.MODELS_DIR,
         evaluation = evaluate_frame(frame, loaded)
         _check_scenario_quality(name, evaluation, scenarios["scenarios"][name]["metrics"])
         samples[name] = _sample_record(plan, evaluation)
+    # До записи отчётов: основной S3 должен давать подтверждённое снижение F1.
+    samples["S3"]["model_quality"].update(_check_main_s3_degradation(
+        degradation, samples["S0"]["f1"], samples["S3"]["f1"]))
 
     checksums_after = {_rel(path): sha256_file(path) for path in inputs["guarded"]}
     if checksums_after != checksums_before or not reference.equals(reference_snapshot):
