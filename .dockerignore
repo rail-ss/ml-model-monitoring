@@ -1,0 +1,3 @@
+# В контекст сборки образа экспортёра передаётся только requirements.txt.
+*
+!requirements.txt

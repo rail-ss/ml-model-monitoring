@@ -1,0 +1,376 @@
+"""Мониторинг качества: расчёт и экспорт F1, эксперименты F1 от PSI, правила Prometheus."""
+
+import json
+import math
+import shutil
+import subprocess
+import urllib.request
+from fractions import Fraction
+
+import numpy as np
+import pytest
+import yaml
+from prometheus_client import generate_latest, start_http_server
+from prometheus_client.parser import text_string_to_metric_families
+
+import src.generate_drift as generate_drift
+import src.metrics_exporter as exporter
+import src.quality_experiment as quality
+from src import config
+from src.artifacts import read_json, sha256_file, write_json
+from src.data import load_split, save_splits, split_dataset
+from src.modeling import fit_model, load_model, save_model
+from src.monitor_drift import compare
+from src.train import build_metadata
+from tests.synthetic import DRIFT_THRESHOLD, FAST_PARAMS, make_processed
+
+MONITORING = config.PROJECT_ROOT / "monitoring"
+METRICS = (exporter.SCORE_METRIC, exporter.REFERENCE_METRIC, exporter.THRESHOLD_METRIC)
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory):
+    """Синтетический проект: модель, сценарии src.generate_drift и эксперимент F1 от PSI."""
+    root = tmp_path_factory.mktemp("quality")
+    splits = split_dataset(make_processed(n=1500, seed=21, repeated=10))
+    model = fit_model(splits["train"], FAST_PARAMS)
+    paths = save_splits({name: splits[name] for name in ("reference", "current")},
+                        root / "processed")
+    preparation = {
+        "dataset": {"sha256": "synthetic"},
+        "split": {"method": "test", "files": {
+            name: {"path": f"processed/{name}.csv", "sha256": sha256_file(path)}
+            for name, path in paths.items()}},
+    }
+    metadata = build_metadata(model, preparation, {"selected_threshold": DRIFT_THRESHOLD},
+                              FAST_PARAMS, len(splits["train"]), 0.0)
+    save_model(model, metadata, root / "models")
+    generate_drift.run(root / "processed", root / "models", root / "drift",
+                       root / "drift_reports", raw_path=root / "missing.xls")
+    sources = {path: sha256_file(path) for path in sorted(root.rglob("*")) if path.is_file()}
+    result = _run_experiment(root)
+    return {"root": root, "result": result, "sources": sources}
+
+
+def _run_experiment(root):
+    return quality.run(root / "processed", root / "models", root / "drift_reports",
+                       root / "no_evidently", root / "no_training_reports",
+                       root / "quality_data", root / "quality_reports")
+
+
+def _collector(root, scenario_file=None, **dirs):
+    return exporter.ModelQualityCollector(
+        scenario_file or root / "active_scenario.json", dirs.get("processed", root / "processed"),
+        dirs.get("models", root / "models"), root / "drift_reports", root / "quality_reports")
+
+
+def _samples(collector):
+    text = generate_latest(exporter.build_registry(collector)).decode()
+    return [sample for family in text_string_to_metric_families(text)
+            for sample in family.samples if sample.name.startswith("ml_model_")]
+
+
+def _values(collector):
+    return {sample.name: (sample.labels, sample.value) for sample in _samples(collector)}
+
+
+def _hand_f1(y_true, proba, threshold):
+    predicted = proba >= threshold
+    tp = int((predicted & (y_true == 1)).sum())
+    fp = int((predicted & (y_true == 0)).sum())
+    fn = int((~predicted & (y_true == 1)).sum())
+    return 2 * tp / (2 * tp + fp + fn)
+
+
+# --- Группа 1. Расчёт F1 и экспорт метрик ---------------------------------------------------
+
+
+def test_f1_on_known_labels_uses_positive_class_1():
+    class Stub:
+        def predict(self, frame):
+            return np.array([1, 0, 1, 0, 1])
+
+    frame = {config.TARGET_COLUMN: np.array([1, 1, 0, 0, 1])}
+    # TP = 2, FP = 1, FN = 1: F1 класса 1 = 4 / 6; для класса 0 было бы 0.5.
+    assert exporter.f1_score_for(Stub(), frame) == pytest.approx(2 / 3, abs=1e-15)
+
+
+@pytest.mark.parametrize("threshold", [None, 0.2, 0.6])
+def test_exported_f1_uses_threshold_from_metadata(project, tmp_path, threshold):
+    root = project["root"]
+    models = root / "models"
+    if threshold is not None:
+        models = tmp_path / "models"
+        shutil.copytree(root / "models", models)
+        metadata = read_json(models / config.METADATA_FILE_NAME)
+        metadata["threshold"]["value"] = threshold
+        write_json(models / config.METADATA_FILE_NAME, metadata)
+        # Отчёты сценариев сверяются только по SHA-256 .cbm, он не изменился.
+    exporter.write_scenario(tmp_path / "scenario.json", "S0")
+    loaded = load_model(models)
+    expected_threshold = DRIFT_THRESHOLD if threshold is None else threshold
+    assert loaded.threshold == expected_threshold
+    values = _values(_collector(root, tmp_path / "scenario.json", models=models))
+    for name, path in (("ml_model_f1_score", root / "drift" / "s0.csv"),
+                       ("ml_model_f1_reference", root / "processed" / "reference.csv")):
+        frame = load_split(path)
+        expected = _hand_f1(frame[config.TARGET_COLUMN].to_numpy(),
+                            loaded.predict_proba(frame), expected_threshold)
+        assert values[name][1] == pytest.approx(expected, abs=1e-12)
+    assert values["ml_model_f1_threshold"] == ({}, config.F1_ALERT_THRESHOLD)
+
+
+def test_metrics_endpoint_serves_three_gauges(project, tmp_path):
+    root = project["root"]
+    exporter.write_scenario(tmp_path / "scenario.json", "S0")
+    registry = exporter.build_registry(_collector(root, tmp_path / "scenario.json"))
+    server, thread = start_http_server(0, "127.0.0.1", registry)
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/metrics"
+        with urllib.request.urlopen(url, timeout=10) as response:
+            text = response.read().decode()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    families = {family.name: family for family in text_string_to_metric_families(text)}
+    assert all(families[name].type == "gauge" for name in METRICS)
+    score = families[exporter.SCORE_METRIC].samples
+    assert len(score) == 1 and score[0].labels == {"scenario": "S0", "intensity": ""}
+    scenarios = read_json(root / "drift_reports" / "scenarios.json")
+    assert score[0].value == scenarios["scenarios"]["S0"]["metrics"]["f1"]
+
+
+@pytest.mark.parametrize("scenario, intensity", [
+    ("S0", None), ("S1", None), ("S2", None), ("S3", None), ("S3", 0), ("S3", 30), ("S3", 100),
+])
+def test_switching_scenarios_and_s3_intensity(project, tmp_path, scenario, intensity):
+    root = project["root"]
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S0")
+    collector = _collector(root, scenario_file)
+    _samples(collector)
+    assert exporter.main(["switch", scenario, "--scenario-file", str(scenario_file)]
+                         + ([] if intensity is None else ["--intensity", str(intensity)])) == 0
+    scores = [s for s in _samples(collector) if s.name == exporter.SCORE_METRIC]
+    if intensity is None:
+        expected = read_json(root / "drift_reports" / "scenarios.json")["scenarios"][scenario]
+        expected_f1 = expected["metrics"]["f1"]
+        main_rate = read_json(root / "drift_reports" / "degradation_experiment.json")[
+            "main_s3"]["corruption_rate"]
+        label = str(int(Fraction(main_rate) * 100)) if scenario == "S3" else ""
+    else:
+        levels = project["result"]["experiments"]["S3"]["levels"]
+        expected_f1 = next(r["f1"] for r in levels if r["intensity_percent"] == intensity)
+        label = str(intensity)
+    # Публикуется ровно одно значение — активного сценария, без прежних рядов.
+    assert [(s.labels, s.value) for s in scores] == [
+        ({"scenario": scenario, "intensity": label}, expected_f1)]
+
+
+def _damage_scenario(root, scenario_file, tmp_path, kind):
+    """Создаёт ошибку и возвращает функцию, которая её устраняет."""
+    if kind == "missing_file":
+        scenario_file.unlink()
+        return lambda: exporter.write_scenario(scenario_file, "S3", 50)
+    if kind in ("broken_json", "unknown_scenario", "unsupported_intensity",
+                "intensity_without_s3", "extra_key"):
+        text = {"broken_json": "{scenario: S3",
+                "unknown_scenario": '{"scenario": "S9"}',
+                "unsupported_intensity": '{"scenario": "S3", "intensity_percent": 55}',
+                "intensity_without_s3": '{"scenario": "S1", "intensity_percent": 50}',
+                "extra_key": '{"scenario": "S3", "intensity_percent": 50, "f1": 0.9}'}[kind]
+        scenario_file.write_text(text, encoding="utf-8")
+        return lambda: exporter.write_scenario(scenario_file, "S3", 50)
+    path = root / "quality_data" / "s3_pay0_i050.csv"
+    backup = tmp_path / "backup.csv"
+    shutil.copy2(path, backup)
+    if kind == "modified_data":
+        frame = load_split(path)
+        frame.loc[0, config.TARGET_COLUMN] = 1 - frame.loc[0, config.TARGET_COLUMN]
+        frame.to_csv(path, index=False)
+    else:  # missing_data
+        path.unlink()
+    return lambda: shutil.copy2(backup, path)
+
+
+@pytest.mark.parametrize("kind", ["missing_file", "broken_json", "unknown_scenario",
+                                  "unsupported_intensity", "intensity_without_s3", "extra_key",
+                                  "modified_data", "missing_data"])
+def test_error_removes_f1_and_publication_recovers(project, tmp_path, kind):
+    root = project["root"]
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S3", 50)
+    collector = _collector(root, scenario_file)
+    before = _values(collector)
+    assert before[exporter.SCORE_METRIC][0] == {"scenario": "S3", "intensity": "50"}
+    repair = _damage_scenario(root, scenario_file, tmp_path, kind)
+    try:
+        damaged = _values(collector)
+        # Прежний F1 не публикуется и не заменяется нулём; порог и Reference остаются.
+        assert exporter.SCORE_METRIC not in damaged
+        assert damaged[exporter.REFERENCE_METRIC] == before[exporter.REFERENCE_METRIC]
+        assert damaged[exporter.THRESHOLD_METRIC] == before[exporter.THRESHOLD_METRIC]
+    finally:
+        repair()
+    assert _values(collector)[exporter.SCORE_METRIC] == before[exporter.SCORE_METRIC]
+    assert sha256_file(root / "quality_data" / "s3_pay0_i050.csv") == \
+        project["result"]["experiments"]["S3"]["levels"][5]["file"]["sha256"]
+
+
+def test_inference_repeated_only_after_change(project, tmp_path):
+    root = project["root"]
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S0")
+    collector = _collector(root, scenario_file)
+    first = _values(collector)
+    calculations = collector.calculations
+    assert calculations == 2  # Reference и S0
+    for _ in range(3):
+        assert _values(collector) == first
+    assert collector.calculations == calculations
+    exporter.write_scenario(scenario_file, "S2")
+    assert _values(collector)[exporter.SCORE_METRIC][0]["scenario"] == "S2"
+    assert collector.calculations == calculations + 1
+
+
+def test_switch_rejects_invalid_scenario_without_changing_file(project, tmp_path, capsys):
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S0")
+    before = scenario_file.read_bytes()
+    for argv in (["S3", "--intensity", "55"], ["S2", "--intensity", "50"]):
+        assert exporter.main(["switch", *argv, "--scenario-file", str(scenario_file)]) == 1
+    assert "Ошибка переключения сценария" in capsys.readouterr().err
+    assert scenario_file.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["scenario.json"]  # без временных файлов
+
+
+# --- Эксперименты F1 от PSI: воспроизводимость и согласованность ---------------------------
+
+
+def test_experiment_samples_follow_contract(project):
+    root, result = project["root"], project["result"]
+    current = load_split(root / "processed" / "current.csv")
+    s2 = result["experiments"]["S2"]
+    assert [row["target_rate"] for row in s2["levels"]] == list(config.QUALITY_S2_TARGET_RATES)
+    for row in s2["levels"]:
+        frame = load_split(root / "quality_data" / quality.s2_file_name(row["target_rate"]))
+        assert len(frame) == row["rows"] == s2["sample_size"]
+        assert row["positives"] == round(row["target_rate"] * s2["sample_size"])
+        # Существующие строки без повторов и без изменения меток и признаков.
+        assert frame[config.ID_COLUMN].is_unique
+        source = current.set_index(config.ID_COLUMN).loc[frame[config.ID_COLUMN]]
+        assert source.reset_index()[list(current.columns)].equals(frame)
+
+    s3 = result["experiments"]["S3"]
+    assert [row["intensity_percent"] for row in s3["levels"]] == \
+        list(config.QUALITY_S3_INTENSITIES)
+    previous = set()
+    for row in s3["levels"]:
+        frame = load_split(root / "quality_data" / quality.s3_file_name("pay0", row[
+            "intensity_percent"]))
+        changed = set(frame.loc[frame["PAY_0"] != current["PAY_0"], config.ID_COLUMN])
+        assert row["rows_actually_changed"] == len(changed) <= row["selected_rows"]
+        assert changed >= previous  # вложенный отбор
+        previous = changed
+        assert frame[config.TARGET_COLUMN].equals(current[config.TARGET_COLUMN])
+        assert row["f1_change"] == row["f1"] - result["baseline"]["f1"]
+        assert row["f1_drop"] == result["baseline"]["f1"] - row["f1"]
+    # Уровни 0%, 50% и 100% совпадают с E0, E2, E4 src.generate_drift по файлу и F1.
+    assert [(c["intensity_percent"], c["level"], c["same_file_sha256"], c["same_f1"])
+            for c in result["comparability"]["levels"]] == [
+        (0, "E0", True, True), (50, "E2", True, True), (100, "E4", True, True)]
+
+
+def test_psi_and_f1_belong_to_the_same_file(project):
+    root, result = project["root"], project["result"]
+    loaded = load_model(root / "models")
+    reference = load_split(root / "processed" / "reference.csv")
+    s2_row = result["experiments"]["S2"]["levels"][2]
+    s3_row = result["experiments"]["S3"]["levels"][7]
+    for row, psi, recorded in ((s2_row, lambda d: d["target_drift"]["psi"], s2_row["psi_target"]),
+                               (s3_row, lambda d: d["features"]["PAY_0"]["psi"],
+                                s3_row["psi"]["PAY_0"])):
+        path = root / "quality_data" / row["file"]["path"].rsplit("/", 1)[-1]
+        assert sha256_file(path) == row["file"]["sha256"]
+        frame = load_split(path)
+        f1 = _hand_f1(frame[config.TARGET_COLUMN].to_numpy(), loaded.predict_proba(frame),
+                      loaded.threshold)
+        assert row["f1"] == pytest.approx(f1, abs=1e-12)
+        _, drift = compare(reference, frame)
+        assert math.isclose(psi(drift), recorded, rel_tol=1e-12, abs_tol=1e-15)
+
+
+def test_repeated_experiment_gives_identical_files_and_keeps_inputs(project):
+    root = project["root"]
+    out = [root / "quality_data", root / "quality_reports"]
+    before = {p: sha256_file(p) for d in out for p in sorted(d.iterdir())}
+    _run_experiment(root)
+    after = {p: sha256_file(p) for d in out for p in sorted(d.iterdir())}
+    assert after == before
+    # Выборки, модель и отчёты предыдущих этапов не изменились.
+    assert {p: sha256_file(p) for p in project["sources"]} == project["sources"]
+    csv_rows = (root / "quality_reports" / quality.S3_CSV).read_text().splitlines()
+    assert len(csv_rows) == 1 + len(config.QUALITY_S3_INTENSITIES)
+
+
+def test_threshold_must_separate_s0_and_main_s3():
+    levels = [{"intensity_percent": 0, "f1": 0.55, "psi": {"PAY_0": 0.002}},
+              {"intensity_percent": 50, "f1": 0.51, "psi": {"PAY_0": 0.3}}]
+    s2 = [{"target_rate": 0.4, "f1": 0.64}]
+    main = {"variant": "pay0", "intensity_percent": 50, "file": {}, "f1": 0.51}
+    ok = quality.threshold_analysis(0.53, 0.546, None, 0.55, main, s2, levels)
+    assert ok["checks"]["separates_s0_and_main_s3"] and ok["matches_selection_rule"]
+    assert ok["first_s3_level_below_threshold"]["intensity_percent"] == 50
+    for threshold in (0.50, 0.56):
+        bad = quality.threshold_analysis(threshold, 0.546, None, 0.55, main, s2, levels)
+        assert not bad["checks"]["separates_s0_and_main_s3"]
+
+
+HAS_PROJECT_QUALITY = (config.QUALITY_REPORTS_DIR / quality.RESULTS_JSON).is_file()
+
+
+@pytest.mark.skipif(not HAS_PROJECT_QUALITY, reason="нет reports/quality: выполните "
+                    "python -m src.quality_experiment")
+def test_exporter_on_project_data_separates_s0_and_s3(tmp_path):
+    result = read_json(config.QUALITY_REPORTS_DIR / quality.RESULTS_JSON)
+    assert result["thresholds"]["threshold"] == config.F1_ALERT_THRESHOLD
+    assert result["thresholds"]["checks"]["separates_s0_and_main_s3"]
+    scenario_file = tmp_path / "scenario.json"
+    collector = exporter.ModelQualityCollector(scenario_file)
+    values = {}
+    for scenario in ("S0", "S3"):
+        exporter.write_scenario(scenario_file, scenario)
+        values[scenario] = _values(collector)[exporter.SCORE_METRIC][1]
+    assert values["S0"] == result["baseline"]["f1"] >= config.F1_ALERT_THRESHOLD
+    assert values["S3"] == result["thresholds"]["inputs"]["f1_main_s3"] < \
+        config.F1_ALERT_THRESHOLD
+
+
+# --- Группа 2. Правила Prometheus -----------------------------------------------------------
+
+
+def test_alert_rules_use_single_threshold_source():
+    rules = yaml.safe_load((MONITORING / "rules" / "model_alerts.yml").read_text())
+    by_name = {rule["alert"]: rule for rule in rules["groups"][0]["rules"]}
+    assert set(by_name) == {"ModelF1Degradation", "ModelMetricsUnavailable"}
+    degradation = by_name["ModelF1Degradation"]["expr"]
+    assert "ml_model_f1_score{job=\"model\"}" in degradation
+    assert "ml_model_f1_threshold{job=\"model\"}" in degradation
+    assert str(config.F1_ALERT_THRESHOLD) not in json.dumps(rules)  # порог не дублируется
+    unavailable = by_name["ModelMetricsUnavailable"]["expr"]
+    assert "up{job=\"model\"} == 0" in unavailable
+    assert "absent(ml_model_f1_score{job=\"model\"})" in unavailable
+    prometheus = yaml.safe_load((MONITORING / "prometheus.yml").read_text())
+    jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
+    assert jobs["model"]["static_configs"][0]["targets"] == [
+        f"model-exporter:{config.EXPORTER_PORT}"]
+
+
+@pytest.mark.skipif(shutil.which("promtool") is None, reason="promtool не найден в PATH")
+def test_promtool_checks_rules_and_unit_tests():
+    for command in (["promtool", "check", "rules", "monitoring/rules/model_alerts.yml"],
+                    ["promtool", "test", "rules", "monitoring/tests/model_alerts_test.yml"]):
+        completed = subprocess.run(command, cwd=config.PROJECT_ROOT, capture_output=True,
+                                   text=True, check=False)
+        assert completed.returncode == 0, completed.stdout + completed.stderr

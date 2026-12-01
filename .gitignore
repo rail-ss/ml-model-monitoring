@@ -26,3 +26,6 @@ secrets/
 /models/
 /reports/
 /monitoring/data/
+
+# Локальный файл активного сценария экспортёра метрик.
+/monitoring/active_scenario.json
