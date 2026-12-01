@@ -25,7 +25,6 @@ import signal
 import sys
 import tempfile
 import threading
-from fractions import Fraction
 from pathlib import Path
 
 from prometheus_client import CollectorRegistry, start_http_server
@@ -36,7 +35,7 @@ from sklearn.metrics import f1_score
 from src import config
 from src.artifacts import read_json, sha256_file
 from src.data import load_split
-from src.drift import validate_rate
+from src.drift import DriftParameterError, rate_percent, validate_rate
 from src.modeling import load_model
 
 SCORE_METRIC = "ml_model_f1_score"
@@ -137,7 +136,11 @@ def resolve_sample(spec, drift_reports_dir, quality_reports_dir, model_sha256):
                 raise ScenarioError(f"{degradation_path}: сценарии рассчитаны другой моделью")
             file = item["file"]
             if scenario == "S3":
-                intensity = int(Fraction(degradation["main_s3"]["corruption_rate"]) * 100)
+                try:
+                    intensity = rate_percent(degradation["main_s3"]["corruption_rate"],
+                                             "main_s3.corruption_rate")
+                except DriftParameterError as error:
+                    raise ScenarioError(f"{degradation_path}: {error}") from error
             reports = [report_path, degradation_path]
         else:
             report_path = quality_reports_dir / QUALITY_REPORT

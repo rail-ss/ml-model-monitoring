@@ -40,6 +40,20 @@ def validate_rate(value, name, low_inclusive=True, high_inclusive=True):
     return rate
 
 
+def rate_percent(value, name):
+    """Доля в целых процентах по десятичной записи float: 0.3 -> 30, а не 29.
+
+    Fraction(0.3) — двоичное значение float чуть меньше 3/10, поэтому усечение
+    Fraction(rate) * 100 давало бы 29; доля вне целых процентов — ошибка, а не усечение.
+    """
+    percent = Fraction(repr(validate_rate(value, name))) * 100
+    if percent.denominator != 1:
+        raise DriftParameterError(
+            f"{name} должен задавать целое число процентов, получено {value!r}"
+        )
+    return int(percent)
+
+
 def validate_integer(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
         raise DriftParameterError(

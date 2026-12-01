@@ -58,6 +58,7 @@ from src.drift import (  # noqa: E402
     corrupt_pay_status,
     corruption_order,
     f1_drop,
+    rate_percent,
     validate_current,
     validate_random_state,
     validate_rate,
@@ -661,11 +662,10 @@ def run(processed_dir=config.PROCESSED_DIR, models_dir=config.MODELS_DIR,
         raise MonitoringInputError(f"Вариант основного S3 {variant!r} с признаками {columns} "
                                    "не предусмотрен")
     random_state = validate_random_state(degradation["parameters"]["random_state"])
-    main_percent = Fraction(main["corruption_rate"]) * 100
+    main_percent = rate_percent(main["corruption_rate"], "main_s3.corruption_rate")
     if main_percent not in config.QUALITY_S3_INTENSITIES:
         raise QualityExperimentError(
             f"Интенсивность основного S3 {main['corruption_rate']} не входит в эксперимент")
-    main_percent = int(main_percent)
 
     evidently_path = Path(evidently_dir) / EVIDENTLY_RESULTS_FILE_NAME
     evidently = _optional_json(evidently_path)

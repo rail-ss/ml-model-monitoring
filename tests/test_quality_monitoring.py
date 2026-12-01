@@ -5,7 +5,6 @@ import math
 import shutil
 import subprocess
 import urllib.request
-from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -19,6 +18,7 @@ import src.quality_experiment as quality
 from src import config
 from src.artifacts import read_json, sha256_file, write_json
 from src.data import load_split, save_splits, split_dataset
+from src.drift import DriftParameterError, rate_percent
 from src.modeling import fit_model, load_model, save_model
 from src.monitor_drift import compare
 from src.train import build_metadata
@@ -158,7 +158,7 @@ def test_switching_scenarios_and_s3_intensity(project, tmp_path, scenario, inten
         expected_f1 = expected["metrics"]["f1"]
         main_rate = read_json(root / "drift_reports" / "degradation_experiment.json")[
             "main_s3"]["corruption_rate"]
-        label = str(int(Fraction(main_rate) * 100)) if scenario == "S3" else ""
+        label = str(round(main_rate * 100)) if scenario == "S3" else ""
     else:
         levels = project["result"]["experiments"]["S3"]["levels"]
         expected_f1 = next(r["f1"] for r in levels if r["intensity_percent"] == intensity)
@@ -245,6 +245,32 @@ def test_switch_rejects_invalid_scenario_without_changing_file(project, tmp_path
     assert [p.name for p in tmp_path.iterdir()] == ["scenario.json"]  # без временных файлов
 
 
+def test_rate_percent_is_exact_for_all_s3_levels():
+    # Fraction(0.3) * 100 < 30: прежнее усечение давало 29, 59 и 69 для 0.3, 0.6 и 0.7.
+    assert [rate_percent(p / 100, "rate") for p in config.QUALITY_S3_INTENSITIES] == \
+        list(config.QUALITY_S3_INTENSITIES)
+    for value in (0.305, 0.001, 1.5, "0.3", True):
+        with pytest.raises(DriftParameterError):
+            rate_percent(value, "rate")
+
+
+@pytest.mark.parametrize("rate, label", [(0.3, "30"), (0.6, "60"), (0.7, "70"), (0.305, None)])
+def test_exporter_main_s3_intensity_label_is_exact(project, tmp_path, rate, label):
+    reports = tmp_path / "drift_reports"
+    shutil.copytree(project["root"] / "drift_reports", reports)
+    degradation = read_json(reports / "degradation_experiment.json")
+    degradation["main_s3"]["corruption_rate"] = rate
+    write_json(reports / "degradation_experiment.json", degradation)
+    spec = {"scenario": "S3", "intensity_percent": None}
+    args = (spec, reports, project["root"] / "quality_reports",
+            degradation["model"]["model_sha256"])
+    if label is None:  # дробный процент — ошибка, а не молчаливое усечение
+        with pytest.raises(exporter.ScenarioError, match="целое число процентов"):
+            exporter.resolve_sample(*args)
+    else:
+        assert exporter.resolve_sample(*args)["labels"] == {"scenario": "S3", "intensity": label}
+
+
 # --- Эксперименты F1 от PSI: воспроизводимость и согласованность ---------------------------
 
 
@@ -325,6 +351,21 @@ def test_threshold_must_separate_s0_and_main_s3():
     for threshold in (0.50, 0.56):
         bad = quality.threshold_analysis(threshold, 0.546, None, 0.55, main, s2, levels)
         assert not bad["checks"]["separates_s0_and_main_s3"]
+
+
+def test_experiment_accepts_main_s3_at_30_percent(project, tmp_path):
+    root, other = project["root"], tmp_path
+    for name in ("processed", "models"):
+        shutil.copytree(root / name, other / name)
+    generate_drift.run(other / "processed", other / "models", other / "drift",
+                       other / "drift_reports", corruption_rate=0.3,
+                       raw_path=other / "missing.xls", min_f1_drop=0.0)
+    result = _run_experiment(other)
+    assert result["experiments"]["S3"]["main_s3_intensity_percent"] == 30
+    main = next(row for row in result["experiments"]["S3"]["levels"]
+                if row["intensity_percent"] == 30)
+    degradation = read_json(other / "drift_reports" / "degradation_experiment.json")
+    assert main["file"]["sha256"] == degradation["main_s3"]["file"]["sha256"]
 
 
 HAS_PROJECT_QUALITY = (config.QUALITY_REPORTS_DIR / quality.RESULTS_JSON).is_file()

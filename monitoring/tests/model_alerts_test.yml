@@ -35,7 +35,8 @@ tests:
       - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
         values: '0.53+0x20'
     alert_rule_test:
-      - eval_time: 80s
+      # F1 ниже порога с 60 с: на 70 с нарушение длится 10 с — алерт в pending, for не истёк.
+      - eval_time: 70s
         alertname: ModelF1Degradation
         exp_alerts: []
       - eval_time: 3m
