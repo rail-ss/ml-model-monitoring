@@ -961,19 +961,31 @@ docker compose ps -a
 
 ### Результаты проверок
 
-Проверки выполнены 01.12.2026 в изолированной среде разработки без доступа к Docker daemon.
+Проверки выполнены 01.12.2026 в изолированной среде разработки без доступа к Docker daemon. `promtool` 3.13.5 и `amtool` 0.35.1 взяты из официальных архивов релизов GitHub `prometheus/prometheus` и `prometheus/alertmanager` после сверки SHA-256 с опубликованными `sha256sums.txt` и размещены в `.venv/bin` проекта.
 
 | Проверка | Результат |
 |---|---|
-| `python -m pytest -q -ra` с артефактами | 304 пройдено, 1 пропущен (`test_promtool_checks_rules_and_unit_tests`: нет `promtool`) |
+| `python -m pytest -q -ra` с артефактами и `promtool` в PATH | 305 пройдено |
 | То же в копии без данных | 297 пройдено, 8 пропущено |
 | `python -m src.quality_experiment`, два запуска подряд | Код 0, 17 выборок и 6 отчётов побайтно совпали |
 | SHA-256 исходного XLS, выборок, модели, метаданных, сценариев и прежних отчётов (30 файлов) до и после | Совпали, порог `0.5504415740971356` не изменился |
 | `python -m src.metrics_exporter serve` на loopback, `curl /metrics` | Три Gauge; S0 → 0,5524, S3 70% → 0,4858, S3 → 0,5083 (`intensity="50"`), `{"scenario": "S9"}` → `ml_model_f1_score` отсутствует, Reference 0,5462 и порог 0,53 опубликованы, возврат S0 → 0,5524; остановка по SIGTERM штатная |
 | `docker compose config -q` | Успешно; порты только на 127.0.0.1, данные, правила, шаблон и секреты подключены только для чтения |
 | `python -m pip check`, `git diff --check` | Без замечаний |
-| `promtool check config`, `promtool check rules`, `promtool test rules`, `amtool check-config` | **Не выполнены**: в среде нет Docker daemon, загрузка бинарников Prometheus и Alertmanager не разрешена |
+| `promtool check config monitoring/prometheus.yml` | SUCCESS. В копии с путём `rule_files`, заменённым на `monitoring/rules/*.yml`: SUCCESS, 1 файл правил, 2 правила |
+| `promtool check rules monitoring/rules/model_alerts.yml` | SUCCESS: 2 rules found |
+| `promtool test rules monitoring/tests/model_alerts_test.yml` | SUCCESS, 5 тестовых групп. Отрицательный контроль: при изменённом ожидаемом F1 в описании и при пороге 0,50 вместо 0,53 — FAILED |
+| `amtool check-config monitoring/alertmanager.yml` | SUCCESS: 1 receiver, 1 шаблон. В копии с путём шаблонов, заменённым на `monitoring/templates/*.tmpl`, — SUCCESS; `amtool template render` для `telegram.ml.message` выполнен без ошибок |
 | Запуск Compose, сбор метрик Prometheus, тестовое уведомление, сквозная проверка, скриншоты | **Не выполнены**: нужны Docker и настроенные секреты Telegram; выполняются по инструкциям выше |
+
+Пути `/etc/prometheus/rules` и `/etc/alertmanager/templates` существуют только в контейнерах, поэтому на хосте файлы правил и шаблонов проверялись через копии конфигураций с путями к файлам репозитория. Запуск с локальными инструментами:
+
+```bash
+promtool check config monitoring/prometheus.yml
+promtool check rules monitoring/rules/model_alerts.yml
+promtool test rules monitoring/tests/model_alerts_test.yml
+amtool check-config monitoring/alertmanager.yml
+```
 
 ### Ограничения мониторинга качества
 
