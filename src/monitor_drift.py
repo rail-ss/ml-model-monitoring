@@ -35,7 +35,7 @@ from src.artifacts import (
     write_json,
 )
 from src.data import DataValidationError, load_split
-from src.generate_drift import DriftOutputError, replace_output_set
+from src.generate_drift import DriftOutputError, _level_file_name, replace_output_set
 
 SCHEMA_VERSION = 1
 MAIN_SCENARIOS = ("S0", "S1", "S2", "S3")
@@ -126,7 +126,11 @@ def build_report():
 
 
 def _applied_stattests(snapshot):
-    """Фактические stattest, тип и результат по столбцам — таблица, которую показывает HTML."""
+    """Фактические stattest, тип и результат по столбцам для перекрёстной проверки.
+
+    Выполняет отдельный legacy-расчёт DataDriftTable Evidently с тем же методом и порогами
+    по тем же данным; содержимое HTML-отчёта не читается.
+    """
     thresholds = {column: config.FEATURE_DRIFT_THRESHOLD for column in config.MODEL_FEATURES}
     thresholds[config.TARGET_COLUMN] = config.TARGET_DRIFT_THRESHOLD
     table = snapshot.context.get_legacy_metric(
@@ -298,6 +302,14 @@ def _level_plans(degradation):
                 f"Вариант S3 {name}: уровни {levels} не совпадают с предусмотренными {expected}"
             )
         for level in variant["levels"]:
+            # Контракт generate_drift: файл уровня называется s3_{variant}_{level}.csv,
+            # иначе PSI одного уровня был бы сопоставлен с F1 другого.
+            expected_name = _level_file_name(name, level["level"])
+            if Path(level["file"]["path"]).name != expected_name:
+                raise MonitoringInputError(
+                    f"{DEGRADATION_REPORT}: файл {level['file']['path']} не соответствует "
+                    f"уровню {level['level']} варианта {name}; ожидается {expected_name}"
+                )
             plans.append({
                 "id": f"S3_{name}_{level['level']}", "kind": "s3_level", "scenario": "S3",
                 "changed_features": columns,

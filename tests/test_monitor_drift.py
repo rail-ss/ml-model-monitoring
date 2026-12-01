@@ -310,6 +310,22 @@ def test_cli_rejects_missing_or_inconsistent_inputs(project, tmp_path, capsys, d
     assert not out.exists()  # ошибка обнаружена до расчёта и записи отчётов
 
 
+def test_swapped_level_files_are_rejected_and_previous_reports_kept(project, tmp_path, capsys):
+    # Согласованная перестановка path и sha256 уровней E1 и E3 сопоставила бы PSI E3 с F1 E1.
+    reports = _copy(project, tmp_path, "drift_reports")
+    degradation = read_json(reports / "degradation_experiment.json")
+    levels = {level["level"]: level for level in degradation["variants"][0]["levels"]}
+    levels["E1"]["file"], levels["E3"]["file"] = levels["E3"]["file"], levels["E1"]["file"]
+    write_json(reports / "degradation_experiment.json", degradation)
+    out = _copy(project, tmp_path, "evidently")
+    previous = {path.name: sha256_file(path) for path in out.iterdir()}
+
+    assert monitor_drift.main(_args(project["root"], out=out, reports=reports)) == 1
+    error = capsys.readouterr().err
+    assert "не соответствует уровню E1" in error and "s3_pay0_e1.csv" in error
+    assert {path.name: sha256_file(path) for path in out.iterdir()} == previous
+
+
 def test_failure_during_monitoring_keeps_previous_reports(project, tmp_path, monkeypatch, capsys):
     out = _copy(project, tmp_path, "evidently")
     previous = {path.name: sha256_file(path) for path in out.iterdir()}
