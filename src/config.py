@@ -124,3 +124,15 @@ DRIFT_METHOD = "psi"
 FEATURE_DRIFT_THRESHOLD = 0.1
 DATASET_DRIFT_SHARE = 0.5
 TARGET_DRIFT_THRESHOLD = 0.1
+
+# Оценка справедливости по SEX: SEX используется только для группировки, в модель не передаётся.
+FAIRNESS_REPORTS_DIR = REPORTS_DIR / "fairness"
+# Исходная кодировка датасета; порядок сравнения — женщины относительно мужчин.
+FAIRNESS_GROUPS = {"men": {"sex": 1, "label": "мужчины"}, "women": {"sex": 2, "label": "женщины"}}
+FAIRNESS_BASE_GROUP = "men"
+FAIRNESS_COMPARED_GROUP = "women"
+# Условно благоприятный прогноз для Selection Rate, DPD и DI — отсутствие дефолта (0).
+# Это не решение об одобрении кредита. Для TPR и FPR положительный класс — POSITIVE_CLASS.
+FAVORABLE_PREDICTION = NEGATIVE_CLASS
+# Правило четырёх пятых: эвристический ориентир, границы включаются в диапазон.
+DI_RANGE = (0.8, 1.25)
