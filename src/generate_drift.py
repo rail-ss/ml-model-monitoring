@@ -143,6 +143,8 @@ def check_output_paths(output_dir, reports_dir, protected):
     Каталоги должны быть каталогами или создаваемыми путями; итоговые файлы
     не должны быть каталогами, совпадать друг с другом или указывать
     (в том числе через символьные ссылки) на защищаемые входные артефакты.
+    Итоговые файлы не могут быть символьными ссылками, в том числе повреждёнными:
+    отчёт записал бы путь цели ссылки, а os.replace заменил бы саму ссылку.
     """
     output_dir, reports_dir = Path(output_dir), Path(reports_dir)
     _missing_dirs(output_dir)
@@ -155,6 +157,12 @@ def check_output_paths(output_dir, reports_dir, protected):
         if real in protected:
             raise DriftOutputError(
                 f"Выходной файл {target} указывает на исходный артефакт {real}"
+            )
+        if target.is_symlink():
+            raise DriftOutputError(
+                f"Выходной файл {target} является символьной ссылкой на "
+                f"{os.readlink(target)}; ссылки в именах результатов не поддерживаются, "
+                "удалите ссылку или укажите другой каталог"
             )
         if target.is_dir():
             raise DriftOutputError(f"Выходной путь {target} является каталогом")

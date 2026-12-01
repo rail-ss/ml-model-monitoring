@@ -2,6 +2,7 @@
 
 import os
 import shutil
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -48,8 +49,18 @@ def _leftovers(root):
             for path in directory.iterdir() if path.name.startswith(TEMPORARY_PREFIXES)]
 
 
+def _report_path(value):
+    """Путь из отчёта: относительный — от корня проекта, абсолютный — как есть."""
+    path = Path(value)
+    return path if path.is_absolute() else config.PROJECT_ROOT / path
+
+
 def _assert_consistent(root):
-    """Отчёты описывают ровно те CSV, что лежат в каталоге, и согласованы между собой."""
+    """Отчёты описывают ровно те CSV, что лежат в каталоге, и согласованы между собой.
+
+    Каждый CSV открывается по полному пути из отчёта; путь должен вести в каталог
+    результатов, а SHA-256 файла по этому пути — совпадать с отчётом.
+    """
     scenarios = read_json(root / "reports" / "scenarios.json", strict=True)
     degradation = read_json(root / "reports" / "degradation_experiment.json", strict=True)
     items = [item["file"] for item in scenarios["scenarios"].values()]
@@ -58,8 +69,10 @@ def _assert_consistent(root):
     items += [level["file"] for variant in degradation["variants"] for level in variant["levels"]]
     referenced = {}
     for item in items:
-        name = item["path"].rsplit("/", 1)[-1]
-        assert referenced.setdefault(name, item["sha256"]) == item["sha256"]
+        path = _report_path(item["path"])
+        assert path.parent == (root / "out").resolve(), item["path"]
+        assert sha256_file(path) == item["sha256"], item["path"]
+        assert referenced.setdefault(path.name, item["sha256"]) == item["sha256"]
     on_disk = {path.name: sha256_file(path) for path in (root / "out").glob("*.csv")}
     assert on_disk == referenced
     assert scenarios["scenarios"]["S3"]["file"] == degradation["main_s3"]["file"]
@@ -102,6 +115,61 @@ def test_output_file_linked_to_source_is_rejected(drift_inputs, capsys):
     assert _source_files(root) == sources
     assert [path.name for path in (root / "out").iterdir()] == ["s0.csv"]
     assert not (root / "reports").exists()
+
+
+def _move_to_archive(root, relative):
+    """Переносит файл комплекта в archive/ и оставляет на его месте символьную ссылку."""
+    link, archived = root / relative, root / "archive" / relative
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(link, archived)
+    link.symlink_to(archived)
+    return link, archived
+
+
+def _assert_link_rejected(root, link, target, previous, sources, capsys):
+    """Отказ с кодом 1 без изменения комплекта, ссылки и файла, на который она указывает."""
+    target_sha = sha256_file(target) if target.exists() else None
+    assert _generate(root) == 1
+    error = capsys.readouterr().err
+    assert "символьной ссылкой" in error and str(link) in error
+    assert link.is_symlink() and Path(os.readlink(link)) == target
+    assert (sha256_file(target) if target.exists() else None) == target_sha
+    assert _result_files(root) == previous
+    assert _source_files(root) == sources
+    assert not _leftovers(root)
+
+
+def test_output_csv_linked_to_archive_is_rejected(drift_inputs, capsys):
+    # Прежний дефект: s3.csv — ссылка на архивный E0; запуск по умолчанию формирует E2,
+    # заменяет ссылку обычным файлом, а в отчёт записывает путь архивного E0.
+    root = drift_inputs
+    assert _generate(root, "--corruption-rate", "0") == 0
+    capsys.readouterr()
+    link, archived = _move_to_archive(root, "out/s3.csv")
+    previous, sources = _result_files(root), _source_files(root)
+    _assert_link_rejected(root, link, archived, previous, sources, capsys)
+    scenarios, _ = _assert_consistent(root)
+    assert scenarios["scenarios"]["S3"]["same_data_as_level"] == "E0"
+
+
+def test_broken_output_link_is_rejected(drift_inputs, capsys):
+    root = drift_inputs
+    previous, sources = _first_run(root, capsys)
+    link, missing = root / "out" / "s1.csv", root / "archive" / "s1.csv"
+    link.unlink()
+    link.symlink_to(missing)
+    assert not link.exists()  # повреждённая ссылка: Path.exists() возвращает False
+    previous.pop("out/s1.csv")
+    _assert_link_rejected(root, link, missing, previous, sources, capsys)
+    assert not missing.exists() and not missing.parent.exists()
+
+
+def test_report_linked_to_archive_is_rejected(drift_inputs, capsys):
+    root = drift_inputs
+    previous, sources = _first_run(root, capsys)
+    link, archived = _move_to_archive(root, "reports/degradation_experiment.json")
+    _assert_link_rejected(root, link, archived, previous, sources, capsys)
+    _assert_consistent(root)
 
 
 def test_failure_writing_last_json_keeps_previous_set(drift_inputs, capsys, monkeypatch):
