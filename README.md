@@ -1005,7 +1005,7 @@ docker compose logs --since 10m alertmanager | grep -iE 'could not read|notify.*
 - `alertmanager_notifications_total{integration="telegram"} 4`. Значения `alertmanager_notifications_failed_total{integration="telegram",…}` равны 0 для всех причин. `--force-recreate` обнуляет счётчики перед проверкой.
 - В журнале нет `could not read` и ошибок отправки. Токен и chat ID нигде не выводятся.
 
-Счётчик подтверждает только успешный ответ Telegram API, получение подтверждается сообщениями в чате (скриншот `07-telegram-channel.png`, см. «Доказательства»). Проверка канала не заменяет сквозную проверку по фактическому F1.
+Счётчик подтверждает только успешный ответ Telegram API, получение подтверждается сообщениями в чате (скриншот `07-telegram-channel.png`, см. «Доказательства»). Пока тестовые алерты активны (до `--end`), сделайте скриншот Alertmanager с активными группами — `04-alertmanager-active.png`. Проверка канала не заменяет сквозную проверку по фактическому F1.
 
 ### Сквозная проверка
 
@@ -1014,11 +1014,11 @@ docker compose logs --since 10m alertmanager | grep -iE 'could not read|notify.*
 | 1 | `python -m src.metrics_exporter switch S0` | `ml_model_f1_score{scenario="S0"}` 0,5524 выше порога 0,53, алерты неактивны |
 | 2 | `python -m src.metrics_exporter switch S3` | `ml_model_f1_score{scenario="S3",intensity="50"}` 0,5083 после ближайшего сбора |
 | 3 | Подождать 40–60 с | `ModelF1Degradation` сначала в Pending (до 30 с), затем в Firing в Prometheus (`/alerts`) и в Alertmanager |
-| 4 | Не переключая сценарий, проверить чат и сохранить доказательства | Сообщение `[FIRING] Сработал алерт: ModelF1Degradation` с `Текущее F1 = 0.5083, порог = 0.5300`. Здесь делаются скриншоты `01`, `03`, `04` и выгрузка `alerts-firing.json` (см. «Доказательства»): алерт активен, пока активен S3 |
+| 4 | Не переключая сценарий, проверить чат и сохранить доказательства | Сообщение `[FIRING] Сработал алерт: ModelF1Degradation` с `Текущее F1 = 0.5083, порог = 0.5300`. Здесь делаются скриншоты `/query` и `/alerts` в Firing, Alertmanager с активной группой и выгрузка `alerts-firing.json` (см. «Доказательства»): алерт активен, пока активен S3 |
 | 5 | `python -m src.metrics_exporter switch S0` | F1 0,5524 |
 | 6 | Подождать 1–2 мин | Алерт завершён, получено `[RESOLVED] Алерт завершён: ModelF1Degradation` |
 | 7 | `docker compose stop model-exporter`, подождать 40–60 с | `up{job="model"} = 0`, `ModelMetricsUnavailable` в Firing, сообщение `[FIRING] Сработал алерт: ModelMetricsUnavailable` с текстом «Экспортёр недоступен…» |
-| 8 | `docker compose start model-exporter`, подождать 1–2 мин | `up = 1`, F1 S0 снова собирается, алерт завершён, `[RESOLVED] Алерт завершён: ModelMetricsUnavailable`; скриншот `06` |
+| 8 | `docker compose start model-exporter`, подождать 1–2 мин | `up = 1`, F1 S0 снова собирается, алерт завершён, `[RESOLVED] Алерт завершён: ModelMetricsUnavailable`; скриншот сообщений Telegram |
 | 9 | Записать в `monitoring/active_scenario.json` текст `{"scenario": "S9"}` | При `up = 1` ряд `ml_model_f1_score` исчезает, `ModelMetricsUnavailable` в Firing |
 | 10 | `python -m src.metrics_exporter switch S0` | F1 публикуется, алерт завершён |
 
@@ -1035,18 +1035,20 @@ docker compose logs --since 15m model-exporter
 
 ### Доказательства
 
-Скриншоты и выгрузки сохраняются в `docs/evidence/issue-6/` в корне репозитория. Каталог не исключён из Git. Используйте только перечисленные имена файлов, формат PNG, до 1 МБ на файл. Перед сохранением скройте название чата, chat ID, имя и аватар бота, номера телефонов и другие личные данные. Токен не должен попадать ни в один файл. Файлы `reports/` в Git не входят, поэтому доказательства там не хранятся.
+Скриншоты и выгрузки хранятся в `docs/evidence/issue-6/` в корне репозитория, контрольные суммы — в `docs/evidence/issue-6/SHA256SUMS.txt`. Каталог не исключён из Git. Формат — PNG до 1 МБ, без метаданных. Перед сохранением скройте название чата, chat ID, имя и аватар бота, номера телефонов и другие личные данные. Токен не должен попадать ни в один файл. Каталог `reports/` в Git не входит, поэтому доказательства там не хранятся.
 
-| Файл | Что фиксирует | Когда снимать |
+| Файл | Что показано | Состояние |
 |---|---|---|
-| `01-prometheus-f1-s3.png` | `/query`: `ml_model_f1_score{scenario="S3",intensity="50"}` = 0.5083… | Сквозная проверка, этап 4 |
-| `02-prometheus-alert-pending.png` | `/alerts`: `ModelF1Degradation` в Pending | Этап 3, первые 30 с после превышения порога |
-| `03-prometheus-alert-firing.png` | `/alerts`: `ModelF1Degradation` в Firing | Этап 4 |
-| `04-alertmanager-active.png` | Alertmanager: активная группа `ModelF1Degradation` | Этап 4 |
-| `05-telegram-f1-degradation.png` | FIRING и RESOLVED `ModelF1Degradation` | После этапа 6 |
-| `06-telegram-metrics-unavailable.png` | FIRING и RESOLVED `ModelMetricsUnavailable` | После этапа 8 |
-| `07-telegram-channel.png` | Четыре сообщения проверки канала | «Проверка канала Telegram» |
-| `alerts-firing.json` | Выгрузка `curl -fsS http://127.0.0.1:9090/api/v1/alerts` | Этап 4 |
+| `01-prometheus-f1-s3.png` | `/query`: `ml_model_f1_score{instance="model-exporter:8000", intensity="50", job="model", scenario="S3"}` = 0.5083231831100284. Браузер показывает предупреждение о расхождении его часов с часами сервера на 33,9 с | Сохранён, испытание 02.12.2026 |
+| `02-prometheus-alert-pending.png` | `/alerts`: `ModelF1Degradation` в состоянии Pending, значение 0.5083231831100284, `for` 30 с. Интерфейс переведён браузером, поэтому значения меток показаны в переводе (`job="модель"` вместо `job="model"`). Firing на скриншоте нет | Сохранён, испытание 02.12.2026 |
+| `03-prometheus-alert-firing.png` | `/alerts`: `ModelF1Degradation` в Firing | Не снят. Firing подтверждён API Prometheus и Alertmanager в испытании |
+| `04-alertmanager-active.png` | Alertmanager: активная группа алертов | Не снят. Снимается во время «Проверки канала Telegram», пока алерты активны (до `--end`) |
+| `05-alertmanager-ui-no-groups.png` | Интерфейс Alertmanager доступен, сообщение «Групп оповещения не обнаружено»: активных групп на момент снимка нет | Сохранён, испытание 02.12.2026 |
+| `06-telegram-relay-four-notifications.png` | Четыре сообщения 17:26–17:29: FIRING и RESOLVED `ModelF1Degradation`, FIRING и RESOLVED `ModelMetricsUnavailable`. Доставлены промежуточным сервисом с его временным шаблоном, а не шаблоном `telegram.tmpl` | Сохранён, испытание 02.12.2026 |
+| `07-telegram-channel.png` | Четыре сообщения «Проверки канала Telegram», доставленные Alertmanager напрямую, с текстом по `telegram.tmpl` | Не снят. Ожидается по итогам проверки канала |
+| `alerts-firing.json` | Выгрузка `curl -fsS http://127.0.0.1:9090/api/v1/alerts` | Необязательно |
+
+Сохранённые PNG — копии скриншотов испытания с удалённым цветовым профилем. Пиксели совпадают с исходными, текст и значения не изменены.
 
 ### Остановка
 
@@ -1100,7 +1102,7 @@ amtool check-config monitoring/alertmanager.yml
 | Веб-интерфейсы Prometheus и Alertmanager | Доступны |
 | Telegram | Встроенный `telegram_configs` с `bot_token_file` и `chat_id_file`. Alertmanager прочитал тестовые реквизиты из файлов и сформировал четыре запроса. Их принял промежуточный сервис, который доставил четыре уведомления через Telegram API с временным шаблоном. Получены: `ModelF1Degradation` FIRING (17:26) и RESOLVED (17:27), `ModelMetricsUnavailable` FIRING (17:28) и RESOLVED (17:29) |
 | Очистка контейнеров, сетей и томов после испытания | Пройдено |
-| Скриншоты | F1 S3 50% = 0.5083231831100284; `ModelF1Degradation` в Pending; интерфейс Alertmanager без активной группы |
+| Скриншоты | Сохранены в `docs/evidence/issue-6/`: F1 S3 50% = 0.5083231831100284 (`01`), `ModelF1Degradation` в Pending (`02`), интерфейс Alertmanager без активных групп (`05`), четыре сообщения от промежуточного сервиса (`06`) |
 
 В испытании не проверены прямое обращение Alertmanager к Telegram API, настоящие реквизиты внутри контейнера и текст уведомлений по `telegram.tmpl`. Их подтверждает «Проверка канала Telegram». Скриншоты Firing в Prometheus и активной группы в Alertmanager делаются по «Доказательствам».
 
