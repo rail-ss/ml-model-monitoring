@@ -1,10 +1,13 @@
 """Мониторинг качества: расчёт и экспорт F1, эксперименты F1 от PSI, правила Prometheus."""
 
 import json
+import logging
 import math
 import shutil
 import subprocess
+import traceback
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -254,21 +257,156 @@ def test_rate_percent_is_exact_for_all_s3_levels():
             rate_percent(value, "rate")
 
 
-@pytest.mark.parametrize("rate, label", [(0.3, "30"), (0.6, "60"), (0.7, "70"), (0.305, None)])
-def test_exporter_main_s3_intensity_label_is_exact(project, tmp_path, rate, label):
+def _main_s3_reports(project, tmp_path, change=None):
+    """Копия отчётов src.generate_drift с изменением, которое вносит change(scenarios, degr)."""
     reports = tmp_path / "drift_reports"
     shutil.copytree(project["root"] / "drift_reports", reports)
+    scenarios = read_json(reports / "scenarios.json")
     degradation = read_json(reports / "degradation_experiment.json")
-    degradation["main_s3"]["corruption_rate"] = rate
+    if change is not None:
+        change(scenarios["scenarios"]["S3"], degradation)
+    write_json(reports / "scenarios.json", scenarios)
     write_json(reports / "degradation_experiment.json", degradation)
-    spec = {"scenario": "S3", "intensity_percent": None}
-    args = (spec, reports, project["root"] / "quality_reports",
-            degradation["model"]["model_sha256"])
+    return reports, degradation["model"]["model_sha256"]
+
+
+def _set_main_rate(rate):
+    """Согласованная доля основного S3 во всех местах, как её записал бы src.generate_drift."""
+    def change(s3, degradation):
+        s3["parameters"]["corruption_rate"] = rate
+        degradation["parameters"]["corruption_rate"] = rate
+        degradation["main_s3"]["corruption_rate"] = rate
+        s3["same_data_as_level"] = degradation["main_s3"]["same_data_as_level"] = None
+    return change
+
+
+@pytest.mark.parametrize("rate, label", [(0.3, "30"), (0.6, "60"), (0.7, "70"), (0.305, None)])
+def test_exporter_main_s3_intensity_label_is_exact(project, tmp_path, rate, label):
+    reports, model_sha256 = _main_s3_reports(project, tmp_path, _set_main_rate(rate))
+    args = ({"scenario": "S3", "intensity_percent": None}, reports,
+            project["root"] / "quality_reports", model_sha256)
     if label is None:  # дробный процент — ошибка, а не молчаливое усечение
         with pytest.raises(exporter.ScenarioError, match="целое число процентов"):
             exporter.resolve_sample(*args)
     else:
         assert exporter.resolve_sample(*args)["labels"] == {"scenario": "S3", "intensity": label}
+
+
+def _level_of(degradation, name):
+    return next(level for variant in degradation["variants"] for level in variant["levels"]
+                if level["level"] == name)
+
+
+INCONSISTENT_MAIN_S3 = {
+    # Доля изменена только в degradation_experiment.json: файл 50% получил бы метку 30%.
+    "rate_only_in_degradation":
+        lambda s3, d: d["main_s3"].update(corruption_rate=0.3),
+    "file_sha256": lambda s3, d: s3["file"].update(sha256="0" * 64),
+    "file_path": lambda s3, d: s3["file"].update(path="data/processed/drift/s3_pay0_e1.csv"),
+    "variant": lambda s3, d: s3.update(variant="pay_all"),
+    "level_rate": lambda s3, d: _level_of(d, d["main_s3"]["same_data_as_level"]).update(
+        requested_rate=0.3),
+    "level_sha256": lambda s3, d: _level_of(d, d["main_s3"]["same_data_as_level"])[
+        "file"].update(sha256="0" * 64),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(INCONSISTENT_MAIN_S3))
+def test_inconsistent_main_s3_reports_hide_f1_until_fixed(project, tmp_path, kind):
+    root = project["root"]
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S3")
+    reports, model_sha256 = _main_s3_reports(project, tmp_path, INCONSISTENT_MAIN_S3[kind])
+    collector = exporter.ModelQualityCollector(
+        scenario_file, root / "processed", root / "models", reports, root / "quality_reports")
+    with pytest.raises(exporter.ScenarioError, match="не согласован"):
+        exporter.resolve_sample({"scenario": "S3", "intensity_percent": None}, reports,
+                                root / "quality_reports", model_sha256)
+    values = _values(collector)
+    assert exporter.SCORE_METRIC not in values  # недостоверная метка не публикуется
+    assert exporter.REFERENCE_METRIC in values and exporter.THRESHOLD_METRIC in values
+    # Согласованные отчёты возвращают публикацию без перезапуска экспортёра.
+    for name in ("scenarios.json", "degradation_experiment.json"):
+        shutil.copy2(root / "drift_reports" / name, reports / name)
+    expected = read_json(root / "drift_reports" / "scenarios.json")["scenarios"]["S3"]
+    assert _values(collector)[exporter.SCORE_METRIC] == (
+        {"scenario": "S3", "intensity": "50"}, expected["metrics"]["f1"])
+
+
+def test_quality_level_with_inconsistent_rate_is_not_published(project, tmp_path):
+    root = project["root"]
+    reports = tmp_path / "quality_reports"
+    shutil.copytree(root / "quality_reports", reports)
+    result = read_json(reports / quality.RESULTS_JSON)
+    level = next(row for row in result["experiments"]["S3"]["levels"]
+                 if row["intensity_percent"] == 30)
+    level["requested_rate"] = 0.5
+    write_json(reports / quality.RESULTS_JSON, result)
+    with pytest.raises(exporter.ScenarioError, match="не согласована"):
+        exporter.resolve_sample({"scenario": "S3", "intensity_percent": 30},
+                                root / "drift_reports", reports, result["model"]["model_sha256"])
+
+
+def _flaky_load_split(monkeypatch, name, failures):
+    """load_split, который падает с OSError для файла name, пока state["failures"] > 0."""
+    real, state = exporter.load_split, {"attempts": 0, "failures": failures}
+
+    def load(path):
+        if Path(path).name == name:
+            state["attempts"] += 1
+            if state["failures"] > 0:
+                state["failures"] -= 1
+                raise OSError(f"временная ошибка чтения {name}")
+        return real(path)
+
+    monkeypatch.setattr(exporter, "load_split", load)
+    return state
+
+
+@pytest.mark.parametrize("name, metric", [("s0.csv", exporter.SCORE_METRIC),
+                                          ("reference.csv", exporter.REFERENCE_METRIC)])
+def test_metric_recovers_after_transient_read_error(project, tmp_path, monkeypatch, caplog,
+                                                    name, metric):
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S0")
+    state = _flaky_load_split(monkeypatch, name, failures=1)
+    collector = _collector(project["root"], scenario_file)
+    caplog.set_level(logging.INFO, logger="metrics_exporter")
+    assert metric not in _values(collector)  # во время сбоя метрики нет, нуля тоже
+    polls = [_values(collector) for _ in range(20)]
+    # Файлы не менялись: расчёт повторён при следующем сборе, затем результат кэшируется.
+    assert all(metric in values for values in polls)
+    assert state["attempts"] == 2
+    assert polls[-1][metric] == polls[0][metric]
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("недоступен" in message for message in messages) == 1
+    assert sum("снова рассчитывается" in message for message in messages) == 1
+
+
+def test_persistent_error_retries_without_stale_value_or_log_flood(project, tmp_path,
+                                                                    monkeypatch, caplog):
+    scenario_file = tmp_path / "scenario.json"
+    exporter.write_scenario(scenario_file, "S0")
+    collector = _collector(project["root"], scenario_file)
+    published = _values(collector)[exporter.SCORE_METRIC]
+    exporter.write_scenario(scenario_file, "S2")  # новый расчёт; чтение S2 устойчиво падает
+    state = _flaky_load_split(monkeypatch, "s2.csv", failures=10 ** 6)
+    caplog.set_level(logging.INFO, logger="metrics_exporter")
+    frames = []
+    for _ in range(10):
+        assert exporter.SCORE_METRIC not in _values(collector)  # прежний S0 не публикуется
+        with pytest.raises(OSError) as error:
+            collector.scenario_f1()
+        frames.append(len(traceback.extract_tb(error.value.__traceback__)))
+    assert state["attempts"] == 10 + 10  # каждый сбор и каждый прямой вызов — новая попытка
+    assert len(set(frames)) == 1  # traceback не накапливается
+    errors = [r for r in caplog.records if "недоступен" in r.getMessage()]
+    assert len(errors) == 1  # одинаковая ошибка записана один раз
+    state["failures"] = 0  # сбой устранён, файлы не менялись
+    expected = read_json(project["root"] / "drift_reports" / "scenarios.json")
+    assert _values(collector)[exporter.SCORE_METRIC] == (
+        {"scenario": "S2", "intensity": ""}, expected["scenarios"]["S2"]["metrics"]["f1"])
+    assert published[0] == {"scenario": "S0", "intensity": ""}
 
 
 # --- Эксперименты F1 от PSI: воспроизводимость и согласованность ---------------------------

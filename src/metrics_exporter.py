@@ -122,6 +122,43 @@ def _report(path):
         raise ScenarioError(f"Отчёт {path} не читается: {error}") from error
 
 
+def _percent(rate, name, path):
+    try:
+        return rate_percent(rate, name)
+    except DriftParameterError as error:
+        raise ScenarioError(f"{path}: {error}") from error
+
+
+def _main_s3_intensity(item, degradation, path):
+    """Интенсивность основного S3 в процентах после сверки двух отчётов src.generate_drift.
+
+    Файл S3 берётся из scenarios.json, а доля искажения — из degradation_experiment.json,
+    поэтому метка intensity подтверждается, только если отчёты описывают один и тот же
+    файл (путь и SHA-256), вариант и долю. Если основной S3 совпадает с уровнем E0–E4,
+    у этого уровня должны быть те же доля и SHA-256.
+    """
+    main = degradation["main_s3"]
+    rate = main["corruption_rate"]
+    consistent = (
+        item["file"] == main["file"]
+        and item["variant"] == main["variant"]
+        and item["parameters"]["corruption_rate"] == rate
+        and degradation["parameters"]["corruption_rate"] == rate
+        and item["same_data_as_level"] == main["same_data_as_level"]
+    )
+    if consistent and main["same_data_as_level"] is not None:
+        levels = [level for variant in degradation["variants"]
+                  if variant["variant"] == main["variant"]
+                  for level in variant["levels"] if level["level"] == main["same_data_as_level"]]
+        consistent = (len(levels) == 1 and levels[0]["requested_rate"] == rate
+                      and levels[0]["file"]["sha256"] == main["file"]["sha256"])
+    if not consistent:
+        raise ScenarioError(f"{path}: основной S3 не согласован со scenarios.json по файлу, "
+                            "SHA-256, варианту или доле искажения; метка intensity не "
+                            "подтверждена")
+    return _percent(rate, "main_s3.corruption_rate", path)
+
+
 def resolve_sample(spec, drift_reports_dir, quality_reports_dir, model_sha256):
     """Файл, SHA-256 и метки сценария по отчётам; отчёт должен относиться к этой модели."""
     drift_reports_dir, quality_reports_dir = Path(drift_reports_dir), Path(quality_reports_dir)
@@ -136,11 +173,7 @@ def resolve_sample(spec, drift_reports_dir, quality_reports_dir, model_sha256):
                 raise ScenarioError(f"{degradation_path}: сценарии рассчитаны другой моделью")
             file = item["file"]
             if scenario == "S3":
-                try:
-                    intensity = rate_percent(degradation["main_s3"]["corruption_rate"],
-                                             "main_s3.corruption_rate")
-                except DriftParameterError as error:
-                    raise ScenarioError(f"{degradation_path}: {error}") from error
+                intensity = _main_s3_intensity(item, degradation, degradation_path)
             reports = [report_path, degradation_path]
         else:
             report_path = quality_reports_dir / QUALITY_REPORT
@@ -151,6 +184,9 @@ def resolve_sample(spec, drift_reports_dir, quality_reports_dir, model_sha256):
                       if row["intensity_percent"] == intensity]
             if len(levels) != 1:
                 raise ScenarioError(f"В {report_path} нет уровня S3 {intensity}%")
+            if _percent(levels[0]["requested_rate"], "requested_rate", report_path) != intensity:
+                raise ScenarioError(f"{report_path}: доля искажения уровня S3 {intensity}% "
+                                    "не согласована с его интенсивностью")
             file = levels[0]["file"]
             reports = [report_path]
         path, sha256 = _resolve(file["path"]), file["sha256"]
@@ -189,15 +225,16 @@ def f1_score_for(loaded, frame):
                           pos_label=config.POSITIVE_CLASS, zero_division=0))
 
 
-def _raise(error):
-    raise error
-
-
 # --- Коллектор ---------------------------------------------------------------------------
 
 
 class ModelQualityCollector(Collector):
-    """Формирует метрики при каждом сборе; тяжёлый расчёт кэшируется по входным файлам."""
+    """Формирует метрики при каждом сборе; тяжёлый расчёт кэшируется по входным файлам.
+
+    Кэшируется только успешный результат. После ошибки расчёт повторяется при каждом
+    следующем сборе, поэтому метрика восстанавливается после временного сбоя без
+    изменения файлов и перезапуска; пока ошибка сохраняется, метрика не публикуется.
+    """
 
     def __init__(self, scenario_file=config.ACTIVE_SCENARIO_FILE,
                  processed_dir=config.PROCESSED_DIR, models_dir=config.MODELS_DIR,
@@ -214,8 +251,9 @@ class ModelQualityCollector(Collector):
                             self.models_dir / config.METADATA_FILE_NAME]
         self._lock = threading.Lock()
         self._model = (None, None)  # (признак файлов, (модель, SHA-256 .cbm))
-        self._reference = (None, None)  # (признак файлов, F1 или исключение)
-        self._score = (None, None)  # (ключ, (метки, F1) или исключение)
+        self._reference = (None, None)  # (признак файлов, F1)
+        self._score = (None, None)  # (ключ, (метки, F1))
+        self._errors = {}  # слот → текст последней ошибки, уже записанной в журнал
         self.calculations = 0  # число выполненных инференсов, для проверки кэша
 
     def _loaded_model(self):
@@ -226,24 +264,39 @@ class ModelQualityCollector(Collector):
         return self._model[1]
 
     def _cached(self, slot, key, compute):
+        """Успешный результат для ключа входов; исключение не кэшируется, а пробрасывается.
+
+        Каждый сбой — новое исключение текущего расчёта, поэтому traceback не накапливается.
+        """
         cached_key, value = getattr(self, slot)
-        if cached_key != key:
-            try:
-                value = compute()
-            except Exception as error:  # noqa: BLE001 — любая ошибка делает метрику недоступной
-                value = error
-            setattr(self, slot, (key, value))
-            self._log(slot, value)
-        if isinstance(value, Exception):
-            raise value
+        if cached_key == key:
+            return value
+        setattr(self, slot, (None, None))  # результат для прежних входов не публикуется
+        try:
+            value = compute()
+        except Exception as error:  # noqa: BLE001 — любая ошибка делает метрику недоступной
+            self._failed(slot, error)
+            raise
+        setattr(self, slot, (key, value))
+        self._log(slot, value)
         return value
 
+    @staticmethod
+    def _name(slot):
+        return "F1 Reference" if slot == "_reference" else "F1 активного сценария"
+
+    def _failed(self, slot, error):
+        """Ошибка пишется в журнал один раз, пока не изменится её текст или не будет успеха."""
+        message = str(error)
+        if self._errors.get(slot) != message:
+            self._errors[slot] = message
+            logger.error("%s недоступен: %s", self._name(slot), message)
+
     def _log(self, slot, value):
-        name = "F1 Reference" if slot == "_reference" else "F1 активного сценария"
-        if isinstance(value, Exception):
-            logger.error("%s недоступен: %s", name, value)
-        elif slot == "_reference":
-            logger.info("%s = %.6f", name, value)
+        if self._errors.pop(slot, None) is not None:
+            logger.info("%s снова рассчитывается", self._name(slot))
+        if slot == "_reference":
+            logger.info("%s = %.6f", self._name(slot), value)
         else:
             labels, f1 = value
             intensity = f" ({labels['intensity']}%)" if labels["intensity"] else ""
@@ -270,7 +323,9 @@ class ModelQualityCollector(Collector):
             sample = resolve_sample(spec, self.drift_reports_dir, self.quality_reports_dir,
                                     model_sha256)
         except Exception as error:  # noqa: BLE001
-            return self._cached("_score", ("invalid", str(error)), lambda: _raise(error))
+            self._score = (None, None)
+            self._failed("_score", error)
+            raise
         key = (tuple(spec.items()), _stamp([sample["path"], *sample["reports"],
                                             *self.model_files]))
 
