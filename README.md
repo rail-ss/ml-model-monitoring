@@ -13,6 +13,7 @@
 | `tests/` | Автоматизированные проверки | В Git |
 | `monitoring/` | Конфигурации Prometheus и Alertmanager, правила алертов и их тесты, шаблон Telegram, образ экспортёра | В Git |
 | `monitoring/active_scenario.json` | Активный сценарий экспортёра | Локально, исключён из Git |
+| `docs/evidence/issue-6/` | Скриншоты и выгрузки проверки мониторинга, без личных данных и реквизитов | В Git |
 | `data/processed/` | Выборки Train, Reference и Current в CSV, сценарии дрейфа в `drift/`, выборки экспериментов F1 от PSI в `quality/` | Локально, исключён из Git |
 | `models/` | Модель `.cbm` и её метаданные | Локально, исключён из Git |
 | `reports/` | JSON-отчёты, OOF-прогнозы, результаты проверки модели, отчёты сценариев дрейфа в `drift/`, отчёты мониторинга Evidently в `evidently/`, отчёты Fairness в `fairness/`, результаты экспериментов F1 от PSI и обоснование порога в `quality/` | Локально, исключён из Git |
@@ -865,7 +866,7 @@ python -m src.metrics_exporter switch S3 --intensity 70  # уровень S3: 0,
 
 Alertmanager использует встроенную интеграцию `telegram_configs` (`monitoring/alertmanager.yml`): `send_resolved: true`, группировка по `alertname` и `job`, `group_wait` 10 секунд, `group_interval` 1 минута, `repeat_interval` 1 час. Сообщения на русском формируются шаблоном `monitoring/templates/telegram.tmpl` обычным текстом: статус FIRING или RESOLVED, название алерта, важность, краткое и подробное описание с фактическими значениями, время начала и окончания. В уведомлении о восстановлении значения описания соответствуют последней проверке в состоянии firing. Заголовок RESOLVED — «Алерт завершён», а не «восстановлено»: `ModelF1Degradation` завершается и тогда, когда ряд F1 исчез, например при остановке экспортёра. Восстановление качества подтверждает только опубликованный F1 не ниже порога при неактивном `ModelMetricsUnavailable`.
 
-Токен и chat ID в репозитории не хранятся. В Alertmanager v0.35.1 поддерживаются `bot_token_file` и `chat_id_file`, а переменные окружения в YAML не подставляются. Файлы читаются при каждой отправке. Каталог с ними подключается в контейнер только для чтения из `ALERTMANAGER_SECRETS_DIR`, по умолчанию `~/.config/ml-model-monitoring/alertmanager`. Если каталога нет, Compose не создаёт его и завершается ошибкой.
+Токен и chat ID в репозитории не хранятся. В Alertmanager v0.35.1 поддерживаются `bot_token_file` и `chat_id_file`, а переменные окружения в YAML не подставляются. Файлы читаются при каждой отправке: пробелы и перевод строки по краям отбрасываются, chat ID должен быть целым числом (у групп — отрицательным). Ошибка чтения попадает в журнал Alertmanager как `could not read <путь>` без содержимого файла, отправка повторяется. Не запускайте Alertmanager с `--log.level=debug`: на этом уровне в журнал записывается chat ID. Каталог с ними подключается в контейнер только для чтения из `ALERTMANAGER_SECRETS_DIR`, по умолчанию `~/.config/ml-model-monitoring/alertmanager`. Если каталога нет, Compose не создаёт его и завершается ошибкой.
 
 Подготовка выполняется один раз на машине с Docker:
 
@@ -893,7 +894,7 @@ Alertmanager использует встроенную интеграцию `tel
    - Каталог `alertmanager` подключается в контейнер bind mount напрямую. Путь к нему разрешает Docker daemon, поэтому права родительских каталогов хоста на доступ внутри контейнера не влияют. Alertmanager в контейнере работает от `nobody`, и ему нужны право прохода по каталогу (`x` в 711) и чтение файлов (`r` в 644); список файлов каталога ему не нужен.
    - Если секреты лежат в другом месте (`ALERTMANAGER_SECRETS_DIR`), закрытым (700) должен быть его родительский каталог.
 
-   Ограничения схемы. Пользователь `root` и участники группы `docker` хоста могут прочитать секреты, так как управляют контейнерами. Права 644 и 711 рассчитаны на Docker Engine в Linux без переназначения пользователей. В rootless Docker, при `userns-remap`, в Docker Desktop, а также при SELinux, где для bind mount может потребоваться метка `:z`, фактический доступ может отличаться. Вместо 644 и 711 можно выдать чтение одному пользователю хоста, соответствующему `nobody` контейнера, через ACL (`setfacl`). Схема проверена только командами в каталоге с фиктивными файлами, без Docker. Фактическую читаемость файлов пользователем контейнера проверьте при интеграционном запуске (раздел «Запуск и проверка конфигураций»).
+   Ограничения схемы. Пользователь `root` и участники группы `docker` хоста могут прочитать секреты, так как управляют контейнерами. Права 644 и 711 рассчитаны на Docker Engine в Linux без переназначения пользователей. В rootless Docker, при `userns-remap`, в Docker Desktop, а также при SELinux, где для bind mount может потребоваться метка `:z`, фактический доступ может отличаться. Вместо 644 и 711 можно выдать чтение одному пользователю хоста, соответствующему `nobody` контейнера, через ACL (`setfacl`). Команды схемы проверены в каталоге с фиктивными файлами. В контейнерном испытании Alertmanager прочитал реквизиты из файлов, но там использовались тестовые реквизиты, а применение этой схемы прав не проверялось. Фактическую читаемость файлов пользователем контейнера проверьте при запуске (раздел «Запуск и проверка конфигураций»).
 3. Не показывайте токен и chat ID на скриншотах, в журналах и отчётах.
 
 ### Запуск и проверка конфигураций
@@ -962,18 +963,49 @@ docker compose exec -T alertmanager sh -c 'id -un; for f in /etc/alertmanager/se
 
 Проверка 5 выполняется от пользователя контейнера (`nobody`). Если шаблон не найден, `amtool` сообщает `template "telegram.ml.message" not defined`. Если файл секрета недоступен, исправьте права по разделу «Telegram» и перезапустите Alertmanager: `docker compose restart alertmanager`.
 
-**Предварительная проверка Telegram.** Отправьте тестовый алерт в Alertmanager: уведомление FIRING придёт примерно через 10 секунд, RESOLVED — после `--end`.
+### Проверка канала Telegram
+
+Проверка подтверждает канал целиком: встроенный `telegram_configs`, чтение `bot_token_file` и `chat_id_file` пользователем контейнера, шаблон `telegram.tmpl` и прямое обращение Alertmanager к Telegram API. Нужен только сервис `alertmanager`. Prometheus и экспортёр должны быть остановлены или не иметь активных алертов: иначе их алерты с тем же `alertname` попадут в те же группы уведомлений. В Alertmanager передаются два алерта с метками и аннотациями, которые формируют правила проекта, и дополнительной меткой `check="telegram-channel"`. Шаблон эту метку не выводит, но она отличает тестовые алерты от прежних уведомлений журнала Alertmanager. Каждый алерт даёт FIRING примерно через 10 секунд и RESOLVED не позднее чем через минуту после `--end`.
 
 ```bash
-docker compose exec -T alertmanager amtool alert add alertname=TelegramChannelTest severity=info \
-  --annotation=summary="Тестовое уведомление" \
-  --annotation=description="Проверка канала доставки Alertmanager → Telegram" \
-  --end="$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%SZ)" \
-  --alertmanager.url=http://127.0.0.1:9093
+docker compose up -d --force-recreate alertmanager
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:9093/-/ready
+curl -fsS http://127.0.0.1:9093/metrics | grep '^alertmanager_config_last_reload_successful'   # 1
+docker compose exec -T alertmanager amtool template render \
+  --template.glob='/etc/alertmanager/templates/*.tmpl' \
+  --template.text='{{ template "telegram.ml.message" . }}' >/dev/null && echo "template: ok"
+docker compose exec -T alertmanager sh -c 'for f in /etc/alertmanager/secrets/telegram_bot_token \
+  /etc/alertmanager/secrets/telegram_chat_id; do if test -r "$f" && test -s "$f"; then \
+  echo "$f: readable"; else echo "$f: NOT readable"; fi; done'
+# Прямое обращение к api.telegram.org: прокси в окружении контейнера не задан
+docker compose exec -T alertmanager sh -c \
+  'test -z "${HTTPS_PROXY}${https_proxy}${HTTP_PROXY}${http_proxy}${ALL_PROXY}${all_proxy}" && echo "proxy: none"'
+
+END="$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+docker compose exec -T alertmanager amtool alert add alertname=ModelF1Degradation job=model \
+  instance=model-exporter:8000 scenario=S3 intensity=50 severity=critical check=telegram-channel \
+  --annotation=summary='F1 модели ниже порога алерта' \
+  --annotation=description='Текущее F1 = 0.5083, порог = 0.5300 (сценарий S3, интенсивность 50%). Качество модели устойчиво ниже допустимого уровня.' \
+  --end="$END" --alertmanager.url=http://127.0.0.1:9093
+docker compose exec -T alertmanager amtool alert add alertname=ModelMetricsUnavailable job=model \
+  severity=warning check=telegram-channel \
+  --annotation=summary='Метрики качества модели недоступны' \
+  --annotation=description='Экспортёр недоступен: up = 0 или цель не опрашивается. Отсутствие метрики не означает нормального качества модели.' \
+  --end="$END" --alertmanager.url=http://127.0.0.1:9093
+
+# Через 3–4 минуты: 4 отправки и ни одной ошибки
 curl -fsS http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications_(failed_)?total\{integration="telegram"'
+docker compose logs --since 10m alertmanager | grep -iE 'could not read|notify.*(fail|error)' || echo "errors: none"
 ```
 
-Счётчик отправок подтверждает только отсутствие ошибки при вызове API Telegram. Факт получения подтверждается сообщением в чате. Тестовое уведомление не заменяет сквозную проверку по фактическому F1.
+Ожидаемый результат:
+
+- `alertmanager_config_last_reload_successful 1`, `template: ok`, оба файла реквизитов `readable`, `proxy: none`.
+- В чате четыре сообщения: `[FIRING] Сработал алерт: ModelF1Degradation`, `[FIRING] Сработал алерт: ModelMetricsUnavailable`, затем `[RESOLVED] Алерт завершён` для каждого из них. Текст совпадает с выводом `amtool template render` для тех же данных, кроме времени: строки «Алерт», «Состояние», «Важность», `summary` и `description`, у RESOLVED — время окончания и две поясняющие строки.
+- `alertmanager_notifications_total{integration="telegram"} 4`. Значения `alertmanager_notifications_failed_total{integration="telegram",…}` равны 0 для всех причин. `--force-recreate` обнуляет счётчики перед проверкой.
+- В журнале нет `could not read` и ошибок отправки. Токен и chat ID нигде не выводятся.
+
+Счётчик подтверждает только успешный ответ Telegram API, получение подтверждается сообщениями в чате (скриншот `07-telegram-channel.png`, см. «Доказательства»). Проверка канала не заменяет сквозную проверку по фактическому F1.
 
 ### Сквозная проверка
 
@@ -981,12 +1013,12 @@ curl -fsS http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications_(f
 |---|---|---|
 | 1 | `python -m src.metrics_exporter switch S0` | `ml_model_f1_score{scenario="S0"}` 0,5524 выше порога 0,53, алерты неактивны |
 | 2 | `python -m src.metrics_exporter switch S3` | `ml_model_f1_score{scenario="S3",intensity="50"}` 0,5083 после ближайшего сбора |
-| 3 | Подождать 40–60 с | `ModelF1Degradation` в состоянии Firing в Prometheus (`/alerts`) и Alertmanager |
-| 4 | Проверить чат | Уведомление FIRING с F1 0,5083 и порогом 0,5300 |
+| 3 | Подождать 40–60 с | `ModelF1Degradation` сначала в Pending (до 30 с), затем в Firing в Prometheus (`/alerts`) и в Alertmanager |
+| 4 | Не переключая сценарий, проверить чат и сохранить доказательства | Сообщение `[FIRING] Сработал алерт: ModelF1Degradation` с `Текущее F1 = 0.5083, порог = 0.5300`. Здесь делаются скриншоты `01`, `03`, `04` и выгрузка `alerts-firing.json` (см. «Доказательства»): алерт активен, пока активен S3 |
 | 5 | `python -m src.metrics_exporter switch S0` | F1 0,5524 |
-| 6 | Подождать 1–2 мин | Алерт завершён, получено уведомление RESOLVED |
-| 7 | `docker compose stop model-exporter`, подождать 40–60 с | `up{job="model"} = 0`, `ModelMetricsUnavailable` в Firing, уведомление |
-| 8 | `docker compose start model-exporter`, подождать 1–2 мин | `up = 1`, F1 S0 снова собирается, алерт завершён, уведомление RESOLVED |
+| 6 | Подождать 1–2 мин | Алерт завершён, получено `[RESOLVED] Алерт завершён: ModelF1Degradation` |
+| 7 | `docker compose stop model-exporter`, подождать 40–60 с | `up{job="model"} = 0`, `ModelMetricsUnavailable` в Firing, сообщение `[FIRING] Сработал алерт: ModelMetricsUnavailable` с текстом «Экспортёр недоступен…» |
+| 8 | `docker compose start model-exporter`, подождать 1–2 мин | `up = 1`, F1 S0 снова собирается, алерт завершён, `[RESOLVED] Алерт завершён: ModelMetricsUnavailable`; скриншот `06` |
 | 9 | Записать в `monitoring/active_scenario.json` текст `{"scenario": "S9"}` | При `up = 1` ряд `ml_model_f1_score` исчезает, `ModelMetricsUnavailable` в Firing |
 | 10 | `python -m src.metrics_exporter switch S0` | F1 публикуется, алерт завершён |
 
@@ -999,7 +1031,22 @@ curl -fsSG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=ALERTS'
 docker compose logs --since 15m model-exporter
 ```
 
-Скриншоты: Prometheus `/alerts` и `/query` с `ml_model_f1_score`, Alertmanager с активным алертом, сообщения FIRING и RESOLVED в Telegram. Перед сохранением скройте chat ID, имя бота и личные данные. После проверки верните S0 и убедитесь, что активных алертов нет.
+После проверки верните S0 и убедитесь, что активных алертов нет.
+
+### Доказательства
+
+Скриншоты и выгрузки сохраняются в `docs/evidence/issue-6/` в корне репозитория. Каталог не исключён из Git. Используйте только перечисленные имена файлов, формат PNG, до 1 МБ на файл. Перед сохранением скройте название чата, chat ID, имя и аватар бота, номера телефонов и другие личные данные. Токен не должен попадать ни в один файл. Файлы `reports/` в Git не входят, поэтому доказательства там не хранятся.
+
+| Файл | Что фиксирует | Когда снимать |
+|---|---|---|
+| `01-prometheus-f1-s3.png` | `/query`: `ml_model_f1_score{scenario="S3",intensity="50"}` = 0.5083… | Сквозная проверка, этап 4 |
+| `02-prometheus-alert-pending.png` | `/alerts`: `ModelF1Degradation` в Pending | Этап 3, первые 30 с после превышения порога |
+| `03-prometheus-alert-firing.png` | `/alerts`: `ModelF1Degradation` в Firing | Этап 4 |
+| `04-alertmanager-active.png` | Alertmanager: активная группа `ModelF1Degradation` | Этап 4 |
+| `05-telegram-f1-degradation.png` | FIRING и RESOLVED `ModelF1Degradation` | После этапа 6 |
+| `06-telegram-metrics-unavailable.png` | FIRING и RESOLVED `ModelMetricsUnavailable` | После этапа 8 |
+| `07-telegram-channel.png` | Четыре сообщения проверки канала | «Проверка канала Telegram» |
+| `alerts-firing.json` | Выгрузка `curl -fsS http://127.0.0.1:9090/api/v1/alerts` | Этап 4 |
 
 ### Остановка
 
@@ -1013,7 +1060,7 @@ docker compose ps -a
 
 ### Результаты проверок
 
-Проверки выполнены 01.12.2026 в изолированной среде разработки без доступа к Docker daemon. `promtool` 3.13.5 и `amtool` 0.35.1 взяты из официальных архивов релизов GitHub `prometheus/prometheus` и `prometheus/alertmanager` после сверки SHA-256 с опубликованными `sha256sums.txt` и размещены в `.venv/bin` проекта.
+Локальные проверки выполнены 01.12.2026 без Docker daemon. `promtool` 3.13.5 и `amtool` 0.35.1 взяты из официальных архивов релизов GitHub `prometheus/prometheus` и `prometheus/alertmanager` после сверки SHA-256 с опубликованными `sha256sums.txt` и размещены в `.venv/bin` проекта.
 
 | Проверка | Результат |
 |---|---|
@@ -1028,7 +1075,7 @@ docker compose ps -a
 | `promtool check rules monitoring/rules/model_alerts.yml` | SUCCESS: 2 rules found |
 | `promtool test rules monitoring/tests/model_alerts_test.yml` | SUCCESS, 5 тестовых групп. Отрицательный контроль: при изменённом ожидаемом F1 в описании и при пороге 0,50 вместо 0,53 — FAILED; при `for: 0s` у `ModelF1Degradation` — FAILED группы кратковременного нарушения на 70 с (и проверки pending на 50 с в группе устойчивого снижения) |
 | `amtool check-config monitoring/alertmanager.yml` | SUCCESS: 1 receiver, 1 шаблон. В копии с путём шаблонов, заменённым на `monitoring/templates/*.tmpl`, — SUCCESS, а с намеренно повреждённым шаблоном — ошибка, то есть шаблон разбирается; `amtool template render` для FIRING и RESOLVED выполнен без ошибок |
-| Запуск Compose, сбор метрик Prometheus, тестовое уведомление, сквозная проверка, скриншоты | **Не выполнены**: нужны Docker и настроенные секреты Telegram; выполняются по инструкциям выше |
+| Запуск Compose, сбор метрик Prometheus, сквозная проверка | См. «Контейнерное испытание» |
 
 Пути `/etc/prometheus/rules` и `/etc/alertmanager/templates` существуют только в контейнерах, поэтому на хосте файлы правил и шаблонов проверялись через копии конфигураций с путями к файлам репозитория. Запуск с локальными инструментами:
 
@@ -1039,6 +1086,24 @@ promtool test rules monitoring/tests/model_alerts_test.yml
 amtool check-config monitoring/alertmanager.yml
 ```
 
+### Контейнерное испытание
+
+Испытание выполнено 02.12.2026 на Docker Engine (rootful) для ревизии `e8ce6ce`: код, конфигурации, модель, выборки и отчёты — те же, что описаны выше. Результат — 25 проверок пройдено, 3 не запускались, ошибок нет.
+
+| Проверка | Результат |
+|---|---|
+| `docker compose config`, `up`, `down`; конфигурация контейнеров, их изоляция, разрешённые образы | Пройдено |
+| Повторное использование кэша образов | Пройдено. Сборка экспортёра без сети и импорт образов в этом запуске не выполнялись: использован кэш. В предыдущем запуске на тех же файлах они пройдены |
+| S0 → S3 (50%) → S0, сбор метрик Prometheus | Пройдено; в Prometheus `ml_model_f1_score{scenario="S3",intensity="50"}` = 0.5083231831100284 — точно F1 S3 из `reports/drift/scenarios.json` |
+| `ModelF1Degradation`: Firing и Resolved | Пройдено (API Prometheus и Alertmanager) |
+| Остановка и перезапуск экспортёра, `ModelMetricsUnavailable`: Firing и Resolved | Пройдено |
+| Веб-интерфейсы Prometheus и Alertmanager | Доступны |
+| Telegram | Встроенный `telegram_configs` с `bot_token_file` и `chat_id_file`. Alertmanager прочитал тестовые реквизиты из файлов и сформировал четыре запроса. Их принял промежуточный сервис, который доставил четыре уведомления через Telegram API с временным шаблоном. Получены: `ModelF1Degradation` FIRING (17:26) и RESOLVED (17:27), `ModelMetricsUnavailable` FIRING (17:28) и RESOLVED (17:29) |
+| Очистка контейнеров, сетей и томов после испытания | Пройдено |
+| Скриншоты | F1 S3 50% = 0.5083231831100284; `ModelF1Degradation` в Pending; интерфейс Alertmanager без активной группы |
+
+В испытании не проверены прямое обращение Alertmanager к Telegram API, настоящие реквизиты внутри контейнера и текст уведомлений по `telegram.tmpl`. Их подтверждает «Проверка канала Telegram». Скриншоты Firing в Prometheus и активной группы в Alertmanager делаются по «Доказательствам».
+
 ### Ограничения мониторинга качества
 
 - F1 требует истинных меток. Мониторинг рассчитывает F1 на заранее размеченных выборках и демонстрирует механизм, а не качество на реальном потоке клиентов.
@@ -1046,5 +1111,5 @@ amtool check-config monitoring/alertmanager.yml
 - Метки `scenario` и `intensity` входят в ряд F1, поэтому смена уровня S3 при активном алерте завершает прежний алерт и начинает новый.
 - Кэш экспортёра сбрасывается при изменении inode, размера или времени изменения входных файлов. При пересчёте содержимое сверяется по SHA-256. Подмена файла с сохранением всех трёх атрибутов без пересчёта не обнаруживается.
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, но не устаревшее значение. От устаревшего значения защищает экспортёр, который при ошибке не публикует F1.
-- Секреты Telegram защищены правами файловой системы хоста (каталог 700 над каталогом секретов 711, файлы 644). Чтение пользователем `nobody` контейнера в Docker не проверялось. Пользователь `root` и группа `docker` хоста имеют доступ к секретам.
+- Секреты Telegram защищаются правами файловой системы хоста по схеме раздела «Telegram». В контейнерном испытании Alertmanager прочитал тестовые реквизиты из файлов; схема прав с настоящими реквизитами подтверждается «Проверкой канала Telegram». Пользователь `root` и группа `docker` хоста имеют доступ к секретам.
 - Мониторинг не включает Grafana, PSI и Fairness в Prometheus, другие каналы уведомлений и автоматическое переобучение.
