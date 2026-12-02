@@ -166,7 +166,7 @@ monitoring: check-venv
 		echo "  $$url — готов"; \
 	done
 	@if curl -fsS http://127.0.0.1:8000/metrics | grep '^ml_model_f1_'; then :; else \
-		echo 'ВНИМАНИЕ: экспортёр отвечает, но ряды ml_model_f1_* не опубликованы; причина — в журнале: $(COMPOSE) logs model-exporter' >&2; exit 1; fi
+		echo 'ОШИБКА: экспортёр отвечает, но ряды ml_model_f1_* не опубликованы; причина — в журнале: $(COMPOSE) logs model-exporter' >&2; exit 1; fi
 	@echo 'Мониторинг запущен: Prometheus http://127.0.0.1:9090, Alertmanager http://127.0.0.1:9093, метрики http://127.0.0.1:8000/metrics'
 
 switch: check-venv
