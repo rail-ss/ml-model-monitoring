@@ -1,0 +1,134 @@
+# Модульные тесты правил: promtool test rules monitoring/tests/model_alerts_test.yml
+# Ряды задаются с шагом 10 секунд, как у сбора метрик экспортёра. Значения F1 — фактические
+# F1 S0 (0.5524) и основного S3 (0.5083), порог — 0.53. Отказ сбора метрик моделируется
+# меткой stale: так Prometheus помечает ряды цели после неудачного опроса.
+rule_files:
+  - ../rules/model_alerts.yml
+
+evaluation_interval: 10s
+
+tests:
+  - name: нормальный F1 выше порога
+    interval: 10s
+    input_series:
+      - series: 'up{job="model",instance="model-exporter:8000"}'
+        values: '1+0x20'
+      - series: 'ml_model_f1_score{job="model",instance="model-exporter:8000",scenario="S0"}'
+        values: '0.5524+0x20'
+      - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
+        values: '0.53+0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ModelF1Degradation
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []
+
+  - name: кратковременное снижение F1 короче for не вызывает алерт
+    interval: 10s
+    input_series:
+      - series: 'up{job="model",instance="model-exporter:8000"}'
+        values: '1+0x20'
+      - series: 'ml_model_f1_score{job="model",instance="model-exporter:8000",scenario="S3",intensity="50"}'
+        values: '0.5524+0x5 0.5083+0x1 0.5524+0x12'
+      - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
+        values: '0.53+0x20'
+    alert_rule_test:
+      # F1 ниже порога с 60 с: на 70 с нарушение длится 10 с — алерт в pending, for не истёк.
+      - eval_time: 70s
+        alertname: ModelF1Degradation
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ModelF1Degradation
+        exp_alerts: []
+
+  - name: устойчивое снижение F1 и восстановление
+    interval: 10s
+    input_series:
+      - series: 'up{job="model",instance="model-exporter:8000"}'
+        values: '1+0x25'
+      - series: 'ml_model_f1_score{job="model",instance="model-exporter:8000",scenario="S3",intensity="50"}'
+        values: '0.5524+0x2 0.5083+0x9 0.5524+0x12'
+      - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
+        values: '0.53+0x25'
+    alert_rule_test:
+      # Нарушение с 30 с: в pending, for ещё не истёк.
+      - eval_time: 50s
+        alertname: ModelF1Degradation
+        exp_alerts: []
+      - eval_time: 70s
+        alertname: ModelF1Degradation
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: model
+              instance: model-exporter:8000
+              scenario: S3
+              intensity: "50"
+            exp_annotations:
+              summary: 'F1 модели ниже порога алерта'
+              description: 'Текущее F1 = 0.5083, порог = 0.5300 (сценарий S3, интенсивность 50%). Качество модели устойчиво ниже допустимого уровня.'
+      - eval_time: 70s
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []
+      # С 130 с F1 снова выше порога — алерт завершён.
+      - eval_time: 3m
+        alertname: ModelF1Degradation
+        exp_alerts: []
+
+  - name: недоступность экспортёра и восстановление
+    interval: 10s
+    input_series:
+      - series: 'up{job="model",instance="model-exporter:8000"}'
+        values: '1+0x5 0+0x5 1+0x12'
+      - series: 'ml_model_f1_score{job="model",instance="model-exporter:8000",scenario="S0"}'
+        values: '0.5524+0x5 stale _x5 0.5524+0x12'
+      - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
+        values: '0.53+0x5 stale _x5 0.53+0x12'
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 100s
+        alertname: ModelMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: model
+            exp_annotations:
+              summary: 'Метрики качества модели недоступны'
+              description: 'Экспортёр недоступен: up = 0 или цель не опрашивается. Отсутствие метрики не означает нормального качества модели.'
+      # Отсутствие данных не интерпретируется как нормальный или нулевой F1.
+      - eval_time: 100s
+        alertname: ModelF1Degradation
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []
+
+  - name: отсутствие F1 при доступном экспортёре и восстановление
+    interval: 10s
+    input_series:
+      - series: 'up{job="model",instance="model-exporter:8000"}'
+        values: '1+0x25'
+      - series: 'ml_model_f1_score{job="model",instance="model-exporter:8000",scenario="S0"}'
+        values: '0.5524+0x5 stale _x5 0.5524+0x12'
+      - series: 'ml_model_f1_threshold{job="model",instance="model-exporter:8000"}'
+        values: '0.53+0x25'
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 100s
+        alertname: ModelMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: model
+            exp_annotations:
+              summary: 'Метрики качества модели недоступны'
+              description: 'Экспортёр доступен (up = 1), но актуальное значение ml_model_f1_score или ml_model_f1_threshold отсутствует. Отсутствие метрики не означает нормального качества модели.'
+      - eval_time: 3m
+        alertname: ModelMetricsUnavailable
+        exp_alerts: []

@@ -1,0 +1,32 @@
+# Алерты качества модели. Порог F1 не дублируется: правило сравнивает F1 с метрикой
+# ml_model_f1_threshold, которую публикует экспортёр из src/config.py (F1_ALERT_THRESHOLD).
+groups:
+  - name: ml-model-quality
+    rules:
+      - alert: ModelF1Degradation
+        # F1 публикуется с метками scenario и intensity, порог — без них.
+        expr: |
+          ml_model_f1_score{job="model"}
+            < ignoring (scenario, intensity) group_left
+          ml_model_f1_threshold{job="model"}
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'F1 модели ниже порога алерта'
+          description: 'Текущее F1 = {{ printf "%.4f" $value }}, порог = {{ with query `ml_model_f1_threshold{job="model"}` }}{{ . | first | value | printf "%.4f" }}{{ end }} (сценарий {{ $labels.scenario }}{{ with $labels.intensity }}, интенсивность {{ . }}%{{ end }}). Качество модели устойчиво ниже допустимого уровня.'
+
+      - alert: ModelMetricsUnavailable
+        # Экспортёр не опрашивается (up = 0 или цели нет) либо не публикует F1 или порог.
+        # Все ветви дают одинаковые метки {job="model"}, поэтому алерт один.
+        expr: |
+          max without (instance) (up{job="model"} == 0)
+          or absent(up{job="model"})
+          or absent(ml_model_f1_score{job="model"})
+          or absent(ml_model_f1_threshold{job="model"})
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Метрики качества модели недоступны'
+          description: '{{ if query `up{job="model"} == 1` }}Экспортёр доступен (up = 1), но актуальное значение ml_model_f1_score или ml_model_f1_threshold отсутствует.{{ else }}Экспортёр недоступен: up = 0 или цель не опрашивается.{{ end }} Отсутствие метрики не означает нормального качества модели.'

@@ -1,0 +1,16 @@
+{{ define "telegram.ml.message" -}}
+{{ if eq .Status "firing" }}[FIRING] Сработал алерт{{ else }}[RESOLVED] Алерт завершён{{ end }}: {{ .CommonLabels.alertname }}
+{{ range .Alerts }}
+Алерт: {{ .Labels.alertname }}
+Состояние: {{ if eq .Status "firing" }}активен{{ else }}завершён{{ end }}
+Важность: {{ .Labels.severity }}
+{{ .Annotations.summary }}
+{{ .Annotations.description }}
+Начало: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+{{- if eq .Status "resolved" }}
+Окончание: {{ .EndsAt.Format "2006-01-02 15:04:05 MST" }}
+Значения в описании — на момент последней проверки в состоянии firing.
+Завершение алерта не подтверждает восстановление качества: проверьте, что метрики F1 публикуются и нет алерта ModelMetricsUnavailable.
+{{- end }}
+{{ end -}}
+{{ end }}

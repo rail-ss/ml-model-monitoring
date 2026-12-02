@@ -136,3 +136,21 @@ FAIRNESS_COMPARED_GROUP = "women"
 FAVORABLE_PREDICTION = NEGATIVE_CLASS
 # Правило четырёх пятых: эвристический ориентир, границы включаются в диапазон.
 DI_RANGE = (0.8, 1.25)
+
+# Исследование зависимости F1 от PSI (src.quality_experiment). Модель, порог классификации,
+# Reference и random_state те же, что в сценариях дрейфа; прежние выборки не перезаписываются.
+QUALITY_DATA_DIR = PROCESSED_DIR / "quality"
+QUALITY_REPORTS_DIR = REPORTS_DIR / "quality"
+QUALITY_S2_TARGET_RATES = (0.22, 0.30, 0.40, 0.50)
+QUALITY_S3_INTENSITIES = tuple(range(0, 101, 10))  # интенсивность искажения, проценты
+
+# Порог алерта по F1 класса 1. Единый источник для экспортёра метрик (ml_model_f1_threshold),
+# отчётов эксперимента и правила ModelF1Degradation, которое сравнивает F1 с этой метрикой.
+# Обоснование — README и reports/quality/f1_alert_threshold.json. Это не порог
+# классификации CatBoost и не порог PSI Evidently.
+F1_ALERT_THRESHOLD = 0.53
+
+# Экспортёр метрик качества (src.metrics_exporter): активный сценарий задаётся локальным файлом.
+ACTIVE_SCENARIO_FILE = PROJECT_ROOT / "monitoring" / "active_scenario.json"
+EXPORTER_SCENARIOS = ("S0", "S1", "S2", "S3")
+EXPORTER_PORT = 8000

@@ -3,19 +3,47 @@ services:
     image: prom/prometheus:v3.13.5
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/rules:/etc/prometheus/rules:ro
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
 
   alertmanager:
     image: prom/alertmanager:v0.35.1
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/templates:/etc/alertmanager/templates:ro
+      # Токен и chat_id Telegram — вне репозитория, только для чтения.
+      - type: bind
+        source: ${ALERTMANAGER_SECRETS_DIR:-${HOME}/.config/ml-model-monitoring/alertmanager}
+        target: /etc/alertmanager/secrets
+        read_only: true
+        bind:
+          create_host_path: false
       - alertmanager-data:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"
+
+  model-exporter:
+    build:
+      context: .
+      dockerfile: monitoring/exporter.Dockerfile
+    image: ml-model-monitoring-exporter:local
+    command: ["python", "-m", "src.metrics_exporter", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./src:/app/src:ro
+      - ./data/processed:/app/data/processed:ro
+      - ./models:/app/models:ro
+      - ./reports:/app/reports:ro
+      - ./monitoring:/app/monitoring:ro
+    ports:
+      - "127.0.0.1:8000:8000"
 
 volumes:
   prometheus-data:

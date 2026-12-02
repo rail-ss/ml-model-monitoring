@@ -1,5 +1,22 @@
+# Секреты Telegram не хранятся в конфигурации: токен и chat_id читаются Alertmanager
+# из файлов каталога, подключённого в контейнер только для чтения (см. docker-compose.yml).
+# Файлы читаются при каждой отправке; переменные окружения в этом YAML не подставляются.
 route:
-  receiver: local
+  receiver: telegram
+  group_by: ["alertname", "job"]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
 
 receivers:
-  - name: local
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /etc/alertmanager/secrets/telegram_bot_token
+        chat_id_file: /etc/alertmanager/secrets/telegram_chat_id
+        send_resolved: true
+        # Обычный текст: значения меток и аннотаций не требуют экранирования HTML.
+        parse_mode: ""
+        message: '{{ template "telegram.ml.message" . }}'
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
