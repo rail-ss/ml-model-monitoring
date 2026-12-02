@@ -257,7 +257,7 @@ python -m src.verify_model
 python -m pytest -q
 ```
 
-Тесты `test_saved_splits_have_no_leakage` и `test_scenarios_on_project_current` проверяют сформированные выборки из `data/processed/`. `test_degradation_on_project_model` проверяет снижение F1 на сохранённой модели, `test_project_reference_under_current_name_is_rejected` — отклонение Reference, поданной под именем Current. `test_drift_detection_on_project_scenarios` проверяет обнаружение дрейфа на сценариях проекта из `data/processed/drift/`, `test_fairness_on_project_data` — расчёт Fairness на данных проекта. Без этих артефактов тесты пропускаются. `test_exporter_on_project_data_separates_s0_and_s3` требует результатов `python -m src.quality_experiment`, `test_promtool_checks_rules_and_unit_tests` — `promtool` в PATH. В чистом клоне без подготовленных данных результат — 313 пройденных тестов и 8 пропущенных. С подготовленными артефактами без `promtool` — 320 пройденных и 1 пропущенный, с `promtool` выполняются все 321 тест.
+Тесты `test_saved_splits_have_no_leakage` и `test_scenarios_on_project_current` проверяют сформированные выборки из `data/processed/`. `test_degradation_on_project_model` проверяет снижение F1 на сохранённой модели, `test_project_reference_under_current_name_is_rejected` — отклонение Reference, поданной под именем Current. `test_drift_detection_on_project_scenarios` проверяет обнаружение дрейфа на сценариях проекта из `data/processed/drift/`, `test_fairness_on_project_data` — расчёт Fairness на данных проекта. Без этих артефактов тесты пропускаются. `test_exporter_on_project_data_separates_s0_and_s3` требует результатов `python -m src.quality_experiment`, `test_promtool_checks_rules_and_unit_tests` — `promtool` в PATH. В чистом клоне без подготовленных данных результат — 320 пройденных тестов и 8 пропущенных. С подготовленными артефактами без `promtool` — 327 пройденных и 1 пропущенный, с `promtool` выполняются все 328 тестов.
 
 Тесты проверяют загрузку и неизменность исходного файла, обработку ошибок структуры, нормализацию категорий, сохранение значений `PAY_*` и меток, удаление дубликатов, отсутствие пересечений `ID` и групп между выборками и фолдами, полноту OOF-прогнозов, воспроизводимость разделения, фолдов, порядка признаков и порога, а также сохранение и загрузку модели с совпадением прогнозов. Отдельные тесты проверяют выбор столбца класса 1 по `classes_`, данные, фактически передаваемые в обучение каждого фолда, правило дубликатов для копий, различающихся только `SEX` или только `target`, точное разрешение равных F1, в том числе относительно исходного порога, заданного числом Python или NumPy, отклонение некорректных вероятностей, метаданных и `selected_threshold`. Для скорости модельные тесты используют синтетические данные и небольшую модель; полноценное обучение подтверждается запуском сценария на оригинальном датасете.
 
@@ -901,7 +901,13 @@ Alertmanager использует встроенную интеграцию `tel
 
 Нужны артефакты предыдущих этапов и результаты эксперимента. Команды выполняются из корня проекта; Python-команды — в активированном окружении.
 
-Prometheus и Alertmanager в контейнерах работают от пользователя `nobody` и читают через bind mount конфигурации, правила, тесты правил и шаблон. Git не хранит права чтения: они задаются `umask` при клонировании. При `umask 077` файлы получают 600, каталоги — 700, и Prometheus и Alertmanager их не прочитают. Проверьте и при необходимости задайте права только для этих несекретных файлов и трёх каталогов: `rules`, `templates` и `tests`. Каталог `monitoring/tests` подключается в команде `promtool test rules`, а путь `../rules/model_alerts.yml` из теста указывает в контейнере на подключённый каталог правил. Каталогу нужны чтение и проход (`r` и `x`), потому что Prometheus и Alertmanager перечисляют файлы по шаблону `*.yml` и `*.tmpl`. Права остального репозитория расширять не нужно: родительские каталоги хоста на доступ через bind mount не влияют. Реквизиты Telegram в этот блок не входят, их права задаются в разделе «Telegram». Экспортёр работает в контейнере от `root` образа (в rootless Docker это ваш пользователь) и читает `src`, `data/processed`, `models`, `reports` и `monitoring` без изменения прав. При `userns-remap` `root` контейнера не совпадает с владельцем файлов. Тогда при `umask 077` экспортёр эти каталоги не прочитает, а расширять их права на весь репозиторий не следует: используйте rootful или rootless Docker.
+Prometheus и Alertmanager в контейнерах работают от пользователя `nobody` и читают через bind mount конфигурации, правила, тесты правил и шаблон. Git не хранит права чтения: они задаются `umask` при клонировании. При `umask 077` файлы получают 600, каталоги — 700, и Prometheus и Alertmanager их не прочитают. Проверьте и при необходимости задайте права только для этих несекретных файлов и трёх каталогов: `rules`, `templates` и `tests`. Каталог `monitoring/tests` подключается в команде `promtool test rules`, а путь `../rules/model_alerts.yml` из теста указывает в контейнере на подключённый каталог правил. Каталогу нужны чтение и проход (`r` и `x`), потому что Prometheus и Alertmanager перечисляют файлы по шаблону `*.yml` и `*.tmpl`. Права остального репозитория расширять не нужно: родительские каталоги хоста на доступ через bind mount не влияют. Реквизиты Telegram в этот блок не входят, их права задаются в разделе «Telegram». Экспортёр работает в контейнере от `root` образа и читает `src`, `data/processed`, `models`, `reports` и `monitoring`. Доступ к закрытым (600/700) входам зависит от режима Docker:
+
+- rootful Docker без `userns-remap`: `root` контейнера — это `root` хоста, он читает такие файлы независимо от владельца;
+- rootless Docker: `root` контейнера отображается на ваш пользователь, то есть на владельца файлов;
+- `userns-remap`: `root` контейнера отображается на непривилегированный подчинённый UID хоста, который не владеет файлами. При `umask 077` экспортёр эти входы не прочитает. Расширять права на весь репозиторий не следует: используйте rootful Docker без `userns-remap` или rootless Docker.
+
+Испытания проекта выполнены в rootful Docker. Режим `userns-remap` в отчётах испытаний не указан.
 
 ```bash
 chmod 644 monitoring/prometheus.yml monitoring/alertmanager.yml monitoring/rules/*.yml \
@@ -922,13 +928,13 @@ docker compose config -q
 docker compose build model-exporter
 docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
 docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check rules /etc/prometheus/rules/model_alerts.yml
-docker compose run --rm --no-deps -v ./monitoring/tests:/etc/prometheus/tests:ro \
+docker compose run --rm --no-deps -v "$PWD/monitoring/tests:/etc/prometheus/tests:ro" \
   --entrypoint /bin/promtool prometheus test rules /etc/prometheus/tests/model_alerts_test.yml
 docker compose run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
 docker compose up -d
 ```
 
-`docker compose config -q` проверяет файл без вывода значений. Не используйте `docker compose config` без `-q` для публикации: команда выводит раскрытые пути. При наличии `promtool` в PATH тест `test_promtool_checks_rules_and_unit_tests` выполняет `promtool check rules` и `promtool test rules` в составе pytest, иначе пропускается.
+В `docker compose run -v` задан абсолютный путь `$PWD/monitoring/tests`, поэтому команда не зависит от того, как разрешается относительный путь каталога, и выполняется из корня проекта. Команды `docker compose run` проверены только синтаксически: в среде разработки нет демона Docker, а `docker compose config -q` параметры `run -v` не проверяет. `docker compose config -q` проверяет файл без вывода значений. Не используйте `docker compose config` без `-q` для публикации: команда выводит раскрытые пути. При наличии `promtool` в PATH тест `test_promtool_checks_rules_and_unit_tests` выполняет `promtool check rules` и `promtool test rules` в составе pytest, иначе пропускается.
 
 Успешный код этих команд ещё не доказывает загрузку файлов. `promtool check config` завершается с SUCCESS и тогда, когда шаблон `rule_files` не находит ни одного файла. Поэтому в выводе должны быть строки `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`. `amtool check-config` в строке `1 templates` считает шаблоны путей, а не найденные файлы. Загрузку правил, шаблона и секретов подтверждают проверки работающих сервисов ниже.
 
@@ -981,9 +987,11 @@ docker compose exec -T alertmanager amtool template render \
 docker compose exec -T alertmanager sh -c 'for f in /etc/alertmanager/secrets/telegram_bot_token \
   /etc/alertmanager/secrets/telegram_chat_id; do if test -r "$f" && test -s "$f"; then \
   echo "$f: readable"; else echo "$f: NOT readable"; fi; done'
-# HTTP-прокси в окружении контейнера не задан: TLS-соединение с api.telegram.org устанавливает сам Alertmanager
+# HTTP-прокси в окружении контейнера не задан: TLS-соединение с api.telegram.org устанавливает сам Alertmanager.
+# Значения переменных не выводятся; без строки proxy: … проверка не выполнена.
 docker compose exec -T alertmanager sh -c \
-  'test -z "${HTTPS_PROXY}${https_proxy}${HTTP_PROXY}${http_proxy}${ALL_PROXY}${all_proxy}" && echo "proxy: none"'
+  'if [ -z "${HTTPS_PROXY}${https_proxy}${HTTP_PROXY}${http_proxy}${ALL_PROXY}${all_proxy}" ]; then
+     echo "proxy: none"; else echo "proxy: SET"; fi'
 
 END="$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
 docker compose exec -T alertmanager amtool alert add alertname=ModelF1Degradation job=model \
@@ -999,7 +1007,21 @@ docker compose exec -T alertmanager amtool alert add alertname=ModelMetricsUnava
 
 # Через 3–4 минуты: 4 отправки и ни одной ошибки
 curl -fsS http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications_(failed_)?total\{integration="telegram"'
-docker compose logs --since 10m alertmanager | grep -iE 'could not read|notify.*(fail|error)' || echo "errors: none"
+# Журнал за 10 минут: считаются строки с ошибками чтения реквизитов и отправки, сами строки не выводятся
+if logs="$(docker compose logs --no-color --since 10m alertmanager)"; then
+  if [ -z "$logs" ]; then
+    echo "logs: EMPTY — проверка не выполнена"
+  else
+    count="$(printf '%s\n' "$logs" | grep -ciE 'could not read|notify.*(fail|error)')"
+    case $? in
+      0) echo "errors: $count" ;;
+      1) echo "errors: none" ;;
+      *) echo "check: FAILED — ошибка выполнения grep" ;;
+    esac
+  fi
+else
+  echo "logs: UNAVAILABLE — docker compose logs завершился с ошибкой"
+fi
 ```
 
 Ожидаемый результат:
@@ -1007,7 +1029,7 @@ docker compose logs --since 10m alertmanager | grep -iE 'could not read|notify.*
 - `alertmanager_config_last_reload_successful 1`, `template: ok`, оба файла реквизитов `readable`, `proxy: none`.
 - В чате четыре сообщения: `[FIRING] Сработал алерт: ModelF1Degradation`, `[FIRING] Сработал алерт: ModelMetricsUnavailable`, затем `[RESOLVED] Алерт завершён` для каждого из них. Текст совпадает с выводом `amtool template render` для тех же данных, кроме времени: строки «Алерт», «Состояние», «Важность», `summary` и `description`, у RESOLVED — время окончания и две поясняющие строки.
 - `alertmanager_notifications_total{integration="telegram"} 4`. Значения `alertmanager_notifications_failed_total{integration="telegram",…}` равны 0 для всех причин. `--force-recreate` обнуляет счётчики перед проверкой.
-- В журнале нет `could not read` и ошибок отправки. Токен и chat ID нигде не выводятся.
+- Проверка журнала выводит `errors: none`. `errors: N`, `logs: EMPTY`, `logs: UNAVAILABLE` или `check: FAILED` означают, что проверка не пройдена: в первом случае найдены ошибки, в остальных журнал не проверен. Токен и chat ID нигде не выводятся.
 
 Счётчик подтверждает только успешный ответ Telegram API, получение подтверждается сообщениями в чате (скриншот `07-telegram-channel.png`, см. «Доказательства»). Пока тестовые алерты активны (до `--end`), сделайте скриншот Alertmanager с активными группами — `04-alertmanager-active.png`. Проверка канала не заменяет сквозную проверку по фактическому F1. Результат выполненной проверки — в разделе «Контейнерное испытание».
 
@@ -1066,16 +1088,16 @@ docker compose ps -a
 
 ### Результаты проверок
 
-Локальные проверки выполнены 01.12.2026 без Docker daemon. `promtool` 3.13.5 и `amtool` 0.35.1 взяты из официальных архивов релизов GitHub `prometheus/prometheus` и `prometheus/alertmanager` после сверки SHA-256 с опубликованными `sha256sums.txt` и размещены в `.venv/bin` проекта.
+Локальные проверки выполнены без Docker daemon: исходные — 01.12.2026, после исправлений по ревью — 02.12.2026. У повторённых и добавленных строк дата указана. `promtool` 3.13.5 и `amtool` 0.35.1 взяты из официальных архивов релизов GitHub `prometheus/prometheus` и `prometheus/alertmanager` после сверки SHA-256 с опубликованными `sha256sums.txt` и размещены в `.venv/bin` проекта.
 
 | Проверка | Результат |
 |---|---|
-| `python -m pytest -q -ra` с артефактами и `promtool` в PATH | 321 пройдено (после исправлений экспортёра по ревью) |
-| То же в копии без данных и `promtool` | 313 пройдено, 8 пропущено |
+| `python -m pytest -q -ra` с артефактами и `promtool` в PATH, 02.12.2026 | 328 пройдено |
+| То же в копии без данных и `promtool`, 02.12.2026 | 320 пройдено, 8 пропущено |
 | `python -m src.quality_experiment`, два запуска подряд и повторный запуск после исправления перевода интенсивности в проценты | Код 0, 15 выборок (4 S2 и 11 S3) и 6 отчётов — все 21 выходной файл — побайтно совпали |
 | SHA-256 исходного XLS, выборок, модели, метаданных, сценариев и прежних отчётов (30 файлов) до и после | Совпали, порог `0.5504415740971356` не изменился |
 | `python -m src.metrics_exporter serve` на loopback, `curl /metrics` | Три Gauge; S0 → 0,5524, S3 70% → 0,4858, S3 → 0,5083 (`intensity="50"`), `{"scenario": "S9"}` → `ml_model_f1_score` отсутствует, Reference 0,5462 и порог 0,53 опубликованы, возврат S0 → 0,5524; остановка по SIGTERM штатная |
-| Исправления экспортёра по ревью: 10 регрессионных тестов | На прежнем коде все 10 падают: после разовой `OSError` F1 отсутствовал во всех 100 опросах, traceback рос до 457 кадров, F1 выборки 50% публиковался с `intensity="30"`. На исправленном коде проходят |
+| Исправления экспортёра по ревью, 02.12.2026: регрессионные тесты | Первое ревью — 10 тестов. На прежнем коде все падают: после разовой `OSError` F1 отсутствовал во всех 100 опросах, traceback рос до 457 кадров, F1 выборки 50% публиковался с `intensity="30"`. Второе ревью — 7 тестов со штатным генератором и противоречивыми отчётами. Основной S3 50%, совпадающий по данным с E1 25%, на прежнем коде исключался из публикации. Ссылка на неверный уровень, нарушение определения уровня и несовпадение F1 не обнаруживались. На исправленном коде все проходят |
 | `python -m src.metrics_exporter serve` на loopback после исправлений, 02.12.2026 | S0 → 0,5524, S3 → 0,5083 (`intensity="50"`), S3 70% → 0,4858, `{"scenario": "S9"}` → `ml_model_f1_score` отсутствует, ошибка записана в журнал один раз, возврат S0 → 0,5524 и сообщение «снова рассчитывается»; остановка по SIGTERM штатная |
 | `docker compose config -q` | Успешно; порты только на 127.0.0.1, данные, правила, шаблон и секреты подключены только для чтения |
 | `python -m pip check`, `git diff --check` | Без замечаний |
@@ -1096,7 +1118,7 @@ amtool check-config monitoring/alertmanager.yml
 
 ### Контейнерное испытание
 
-Испытания выполнены 02.12.2026 на Docker Engine (rootful) для ревизии `e8ce6ce`. Конфигурации, модель, выборки и отчёты те же, что описаны выше. После испытаний изменён только экспортёр: повтор расчёта после ошибки и сверка отчётов основного S3. Это проверено тестами и запуском на loopback (раздел «Результаты проверок»), но не в контейнере. Вывод `/metrics` при штатной работе не изменился. Проведены два испытания: полный стек мониторинга и отдельная проверка канала Telegram.
+Испытания выполнены 02.12.2026 на Docker Engine (rootful) для ревизии `e8ce6ce`. Конфигурации, модель, выборки и отчёты те же, что описаны выше. После испытаний изменены экспортёр (повтор расчёта после ошибки, сверка отчётов основного S3 с учётом уровня с теми же данными) и диагностические команды README. Это проверено тестами, запуском на loopback и подстановками команд (раздел «Результаты проверок»), но не в контейнере. Вывод `/metrics` при штатной работе не изменился. Проведены два испытания: полный стек мониторинга и отдельная проверка канала Telegram.
 
 **Полный стек.** 25 проверок пройдено, 3 не запускались, ошибок нет.
 
@@ -1112,7 +1134,13 @@ amtool check-config monitoring/alertmanager.yml
 | Очистка контейнеров, сетей и томов после испытания | Пройдено |
 | Скриншоты | Сохранены в `docs/evidence/issue-6/`: F1 S3 50% = 0.5083231831100284 (`01`), `ModelF1Degradation` в Pending (`02`), интерфейс Alertmanager без активных групп после завершения алертов (`05`), четыре сообщения от промежуточного сервиса (`06`) |
 
-**Канал Telegram.** Отдельное испытание только сервиса Alertmanager на синтетических алертах. Алерты повторяют метки и аннотации правил `ModelF1Degradation` и `ModelMetricsUnavailable`, без метки `check` и с собственными сроками завершения. Пройдена 21 проверка, 3 не запускались (сборка и импорт образов — использован кэш), ошибок нет.
+**Канал Telegram.** Отдельное испытание только сервиса Alertmanager на синтетических алертах. Алерты повторяют метки и аннотации правил `ModelF1Degradation` и `ModelMetricsUnavailable`. От команд раздела «Проверка канала Telegram» испытание отличалось:
+
+- метка `check="telegram-channel"` не задавалась;
+- сроки завершения были не 2 минуты (`$END`): алерт `ModelF1Degradation` активен 52 с (16:03:29–16:04:21 UTC), `ModelMetricsUnavailable` — 14 с (16:04:43–16:04:57 UTC);
+- алерты отправлялись не дословно командами README, а с теми же метками и аннотациями.
+
+Текст сообщений от этого не зависит: шаблон метку `check` не выводит. Пройдена 21 проверка, 3 не запускались (сборка и импорт образов — использован кэш), ошибок нет.
 
 | Проверка | Результат |
 |---|---|

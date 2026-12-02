@@ -21,7 +21,7 @@ import src.quality_experiment as quality
 from src import config
 from src.artifacts import read_json, sha256_file, write_json
 from src.data import load_split, save_splits, split_dataset
-from src.drift import DriftParameterError, rate_percent
+from src.drift import DriftParameterError, corruption_order, rate_percent, selected_count
 from src.modeling import fit_model, load_model, save_model
 from src.monitor_drift import compare
 from src.train import build_metadata
@@ -31,11 +31,14 @@ MONITORING = config.PROJECT_ROOT / "monitoring"
 METRICS = (exporter.SCORE_METRIC, exporter.REFERENCE_METRIC, exporter.THRESHOLD_METRIC)
 
 
-@pytest.fixture(scope="module")
-def project(tmp_path_factory):
-    """Синтетический проект: модель, сценарии src.generate_drift и эксперимент F1 от PSI."""
-    root = tmp_path_factory.mktemp("quality")
+def _synthetic_project(root, prepare_current=None, **drift_options):
+    """Модель и сценарии штатного src.generate_drift на синтетических данных.
+
+    prepare_current(current) возвращает изменённую Current до сохранения выборок.
+    """
     splits = split_dataset(make_processed(n=1500, seed=21, repeated=10))
+    if prepare_current is not None:
+        splits["current"] = prepare_current(splits["current"].copy())
     model = fit_model(splits["train"], FAST_PARAMS)
     paths = save_splits({name: splits[name] for name in ("reference", "current")},
                         root / "processed")
@@ -49,7 +52,14 @@ def project(tmp_path_factory):
                               FAST_PARAMS, len(splits["train"]), 0.0)
     save_model(model, metadata, root / "models")
     generate_drift.run(root / "processed", root / "models", root / "drift",
-                       root / "drift_reports", raw_path=root / "missing.xls")
+                       root / "drift_reports", raw_path=root / "missing.xls", **drift_options)
+    return root
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory):
+    """Синтетический проект: модель, сценарии src.generate_drift и эксперимент F1 от PSI."""
+    root = _synthetic_project(tmp_path_factory.mktemp("quality"))
     sources = {path: sha256_file(path) for path in sorted(root.rglob("*")) if path.is_file()}
     result = _run_experiment(root)
     return {"root": root, "result": result, "sources": sources}
@@ -271,12 +281,15 @@ def _main_s3_reports(project, tmp_path, change=None):
 
 
 def _set_main_rate(rate):
-    """Согласованная доля основного S3 во всех местах, как её записал бы src.generate_drift."""
+    """Согласованная доля основного S3 во всех местах отчётов.
+
+    Файл S3 не меняется и по-прежнему совпадает по данным с тем же уровнем E0–E4,
+    поэтому same_data_as_level сохраняется: совпадение данных не требует равных долей.
+    """
     def change(s3, degradation):
         s3["parameters"]["corruption_rate"] = rate
         degradation["parameters"]["corruption_rate"] = rate
         degradation["main_s3"]["corruption_rate"] = rate
-        s3["same_data_as_level"] = degradation["main_s3"]["same_data_as_level"] = None
     return change
 
 
@@ -308,6 +321,14 @@ INCONSISTENT_MAIN_S3 = {
         requested_rate=0.3),
     "level_sha256": lambda s3, d: _level_of(d, d["main_s3"]["same_data_as_level"])[
         "file"].update(sha256="0" * 64),
+    # Ссылка на уровень с другими данными и отсутствие ссылки при совпадающих данных.
+    "level_reference_other": lambda s3, d: (s3.update(same_data_as_level="E3"),
+                                            d["main_s3"].update(same_data_as_level="E3")),
+    "level_reference_missing": lambda s3, d: (s3.update(same_data_as_level=None),
+                                              d["main_s3"].update(same_data_as_level=None)),
+    "level_definition": lambda s3, d: d["parameters"]["levels"].update(
+        {d["main_s3"]["same_data_as_level"]: 0.3}),
+    "f1": lambda s3, d: d["main_s3"].update(f1=0.99),
 }
 
 
@@ -331,6 +352,72 @@ def test_inconsistent_main_s3_reports_hide_f1_until_fixed(project, tmp_path, kin
     expected = read_json(root / "drift_reports" / "scenarios.json")["scenarios"]["S3"]
     assert _values(collector)[exporter.SCORE_METRIC] == (
         {"scenario": "S3", "intensity": "50"}, expected["metrics"]["f1"])
+
+
+def _http_scores(root, scenario="S3"):
+    """Ряды ml_model_f1_score, полученные по HTTP /metrics экспортёра для проекта root."""
+    scenario_file = root / "scenario.json"
+    exporter.write_scenario(scenario_file, scenario)
+    collector = exporter.ModelQualityCollector(scenario_file, root / "processed", root / "models",
+                                               root / "drift_reports", root / "quality_reports")
+    server, thread = start_http_server(0, "127.0.0.1", exporter.build_registry(collector))
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/metrics"
+        with urllib.request.urlopen(url, timeout=10) as response:
+            text = response.read().decode()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    return [(sample.labels, sample.value) for family in text_string_to_metric_families(text)
+            for sample in family.samples if sample.name == exporter.SCORE_METRIC]
+
+
+def _pay0_only_in_first_quarter(current):
+    """Ненулевой PAY_0 только у строк первых 25% перестановки отбора, у остальных — 0.
+
+    Уровни E1–E4 тогда искажают одни и те же ненулевые строки и дают одинаковый CSV.
+    """
+    order = corruption_order(current, config.RANDOM_STATE)
+    first = order[:selected_count(len(current), config.CORRUPTION_LEVELS["E1"])]
+    column = current.columns.get_loc("PAY_0")
+    current.iloc[:, column] = 0
+    current.iloc[first, column] = 2
+    return current
+
+
+@pytest.fixture(scope="module")
+def same_data_project(tmp_path_factory):
+    return _synthetic_project(tmp_path_factory.mktemp("same_data"),
+                              _pay0_only_in_first_quarter, min_f1_drop=0.0)
+
+
+def test_main_s3_with_same_data_as_lower_level_is_published(same_data_project, tmp_path):
+    root = same_data_project
+    degradation = read_json(root / "drift_reports" / "degradation_experiment.json")
+    main, levels = degradation["main_s3"], degradation["variants"][-1]["levels"]
+    s3 = read_json(root / "drift_reports" / "scenarios.json")["scenarios"]["S3"]
+    # Штатный генератор: основной S3 50% совпал по данным с E1 25%, а не с E2.
+    assert main["corruption_rate"] == 0.5 and main["same_data_as_level"] == "E1"
+    assert {level["level"]: level["requested_rate"] for level in levels}["E1"] == 0.25
+    assert len({level["file"]["sha256"] for level in levels if level["level"] != "E0"}) == 1
+    # Выбрано больше строк, чем изменено: у части выбранных PAY_0 уже 0.
+    assert s3["corruption"]["selected_rows"] > s3["corruption"]["rows_actually_changed"]
+    assert _http_scores(root) == [({"scenario": "S3", "intensity": "50"}, main["f1"])]
+    # Ссылка на совпадающий, но не первый уровень противоречит генератору.
+    reports, _ = _main_s3_reports({"root": root}, tmp_path, lambda item, d: (
+        item.update(same_data_as_level="E2"), d["main_s3"].update(same_data_as_level="E2")))
+    collector = exporter.ModelQualityCollector(root / "scenario.json", root / "processed",
+                                               root / "models", reports, root / "quality_reports")
+    assert exporter.SCORE_METRIC not in _values(collector)
+
+
+@pytest.mark.parametrize("rate, level, label", [(0.0, "E0", "0"), (1.0, "E4", "100")])
+def test_boundary_main_s3_rates_from_generator(tmp_path, rate, level, label):
+    root = _synthetic_project(tmp_path, corruption_rate=rate, min_f1_drop=0.0)
+    main = read_json(root / "drift_reports" / "degradation_experiment.json")["main_s3"]
+    assert main["same_data_as_level"] == level
+    assert _http_scores(root) == [({"scenario": "S3", "intensity": label}, main["f1"])]
 
 
 def test_quality_level_with_inconsistent_rate_is_not_published(project, tmp_path):
@@ -504,6 +591,10 @@ def test_experiment_accepts_main_s3_at_30_percent(project, tmp_path):
                 if row["intensity_percent"] == 30)
     degradation = read_json(other / "drift_reports" / "degradation_experiment.json")
     assert main["file"]["sha256"] == degradation["main_s3"]["file"]["sha256"]
+    # Доля 0.3 не совпадает ни с одним уровнем E0–E4; экспортёр публикует метку 30.
+    assert degradation["main_s3"]["same_data_as_level"] is None
+    assert _http_scores(other) == [({"scenario": "S3", "intensity": "30"},
+                                    degradation["main_s3"]["f1"])]
 
 
 HAS_PROJECT_QUALITY = (config.QUALITY_REPORTS_DIR / quality.RESULTS_JSON).is_file()

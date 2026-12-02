@@ -134,8 +134,13 @@ def _main_s3_intensity(item, degradation, path):
 
     Файл S3 берётся из scenarios.json, а доля искажения — из degradation_experiment.json,
     поэтому метка intensity подтверждается, только если отчёты описывают один и тот же
-    файл (путь и SHA-256), вариант и долю. Если основной S3 совпадает с уровнем E0–E4,
-    у этого уровня должны быть те же доля и SHA-256.
+    файл (путь и SHA-256), вариант, долю и F1.
+
+    same_data_as_level генератор записывает как первый уровень E0–E4 основного варианта
+    с тем же SHA-256 файла. Это совпадение данных, а не долей: при исходных нулях PAY_0
+    уровень E1 (25%) может дать тот же CSV, что основной S3 (50%). Поэтому у ссылки
+    сверяются SHA-256 данных и собственная доля уровня по его определению, но не
+    равенство доли уровня доле основного S3.
     """
     main = degradation["main_s3"]
     rate = main["corruption_rate"]
@@ -144,18 +149,30 @@ def _main_s3_intensity(item, degradation, path):
         and item["variant"] == main["variant"]
         and item["parameters"]["corruption_rate"] == rate
         and degradation["parameters"]["corruption_rate"] == rate
+        and item["metrics"]["f1"] == main["f1"]
         and item["same_data_as_level"] == main["same_data_as_level"]
     )
-    if consistent and main["same_data_as_level"] is not None:
-        levels = [level for variant in degradation["variants"]
-                  if variant["variant"] == main["variant"]
-                  for level in variant["levels"] if level["level"] == main["same_data_as_level"]]
-        consistent = (len(levels) == 1 and levels[0]["requested_rate"] == rate
-                      and levels[0]["file"]["sha256"] == main["file"]["sha256"])
+    if consistent:
+        variants = [variant for variant in degradation["variants"]
+                    if variant["variant"] == main["variant"]]
+        levels = [level for variant in variants for level in variant["levels"]]
+        same_data = [level for level in levels
+                     if level["file"]["sha256"] == main["file"]["sha256"]]
+        reference = main["same_data_as_level"]
+        if reference is None:
+            consistent = len(variants) == 1 and not same_data
+        else:
+            first = same_data[0] if same_data else {}
+            consistent = (
+                len(variants) == 1
+                and first.get("level") == reference
+                and first.get("requested_rate")
+                == degradation["parameters"]["levels"].get(reference)
+            )
     if not consistent:
         raise ScenarioError(f"{path}: основной S3 не согласован со scenarios.json по файлу, "
-                            "SHA-256, варианту или доле искажения; метка intensity не "
-                            "подтверждена")
+                            "SHA-256, варианту, доле искажения, F1 или уровню с теми же "
+                            "данными; метка intensity не подтверждена")
     return _percent(rate, "main_s3.corruption_rate", path)
 
 
