@@ -165,8 +165,13 @@ monitoring: check-venv
 		[ -n "$$ok" ] || { echo "ОШИБКА: $$url не отвечает. Журнал: $(COMPOSE) logs --tail 50" >&2; $(COMPOSE) ps -a >&2; exit 1; }; \
 		echo "  $$url — готов"; \
 	done
-	@if curl -fsS http://127.0.0.1:8000/metrics | grep '^ml_model_f1_'; then :; else \
-		echo 'ОШИБКА: экспортёр отвечает, но ряды ml_model_f1_* не опубликованы; причина — в журнале: $(COMPOSE) logs model-exporter' >&2; exit 1; fi
+# Порог публикуется всегда, поэтому готовность требует и фактических F1: score и reference.
+	@metrics=$$(curl -fsS http://127.0.0.1:8000/metrics) || { echo 'ОШИБКА: http://127.0.0.1:8000/metrics не отвечает.' >&2; exit 1; }; \
+	missing=""; for m in ml_model_f1_score ml_model_f1_reference ml_model_f1_threshold; do \
+		grep -qE "^$$m[{ ]" <<<"$$metrics" || missing="$$missing $$m"; \
+	done; \
+	if [ -n "$$missing" ]; then echo "ОШИБКА: экспортёр отвечает, но не опубликованы метрики:$$missing; причина — в журнале: $(COMPOSE) logs model-exporter" >&2; exit 1; fi; \
+	grep '^ml_model_f1_' <<<"$$metrics"
 	@echo 'Мониторинг запущен: Prometheus http://127.0.0.1:9090, Alertmanager http://127.0.0.1:9093, метрики http://127.0.0.1:8000/metrics'
 
 switch: check-venv

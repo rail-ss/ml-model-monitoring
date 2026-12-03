@@ -2,8 +2,11 @@
 
 Вместо Python окружения подставляется исполняемый файл, который записывает вызванный модуль
 и завершается с ошибкой на модуле из FAIL_MODULE. Модули проекта при этом не запускаются.
+Готовность make monitoring проверяется в копии проекта во временном каталоге с подставными
+docker и curl: реальные сервисы, Docker и реквизиты Telegram не используются.
 """
 
+import os
 import shutil
 import subprocess
 
@@ -91,3 +94,66 @@ def test_stop_keeps_volumes():
     assert recipe.returncode == 0, recipe.stderr
     assert "docker compose down" in recipe.stdout
     assert " -v" not in recipe.stdout and "--volumes" not in recipe.stdout
+
+
+METRICS = {
+    "ml_model_f1_threshold": "ml_model_f1_threshold 0.53",
+    "ml_model_f1_reference": "ml_model_f1_reference 0.5588",
+    "ml_model_f1_score": 'ml_model_f1_score{intensity="",scenario="S0"} 0.5524',
+}
+STARTED = "Мониторинг запущен"
+
+
+@pytest.fixture
+def monitoring_project(tmp_path):
+    """Копия Makefile с входами make monitoring, подставными docker и curl и реквизитами-заглушками."""
+    project = tmp_path / "project"
+    for name in ("models/catboost_model.cbm", "models/model_metadata.json",
+                 "reports/drift/scenarios.json", "reports/drift/degradation_experiment.json",
+                 "reports/quality/quality_experiment.json", "monitoring/prometheus.yml",
+                 "monitoring/alertmanager.yml", "monitoring/rules/model_alerts.yml",
+                 "monitoring/templates/telegram.tmpl", "monitoring/tests/model_alerts_test.yml"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).touch()
+    (project / "monitoring/active_scenario.json").write_text('{"scenario": "S0"}\n')
+    shutil.copy(config.PROJECT_ROOT / "Makefile", project)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for name in ("telegram_bot_token", "telegram_chat_id"):
+        (secrets / name).write_text("placeholder\n")
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    metrics = tmp_path / "metrics.txt"
+    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
+    # Проверка готовности (-o /dev/null) молчит, запрос /metrics выводит подготовленный ответ.
+    (bin_dir / "curl").write_text('#!/bin/sh\ncase " $* " in *" -o "*) exit 0 ;; esac\n'
+                                  f'cat "{metrics}"\n')
+    for path in (python, bin_dir / "docker", bin_dir / "curl"):
+        path.chmod(0o755)
+
+    def run(published):
+        metrics.write_text("".join(f"# TYPE {name} gauge\n{METRICS[name]}\n" for name in published))
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        return subprocess.run(["make", "-C", str(project), "monitoring", f"PY={python}",
+                               f"ALERTMANAGER_SECRETS_DIR={secrets}", "WAIT_SECONDS=1"],
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    return run
+
+
+def test_monitoring_ready_when_all_f1_metrics_published(monitoring_project):
+    result = monitoring_project(list(METRICS))
+    assert result.returncode == 0, result.stderr
+    assert STARTED in result.stdout
+    assert all(line in result.stdout for line in METRICS.values())
+
+
+@pytest.mark.parametrize("missing", ["ml_model_f1_score", "ml_model_f1_reference"])
+def test_monitoring_not_ready_without_f1_metric(monitoring_project, missing):
+    """Опубликованный порог без фактического F1 не считается успешным запуском."""
+    result = monitoring_project([name for name in METRICS if name != missing])
+    assert result.returncode != 0
+    assert STARTED not in result.stdout
+    assert f"не опубликованы метрики: {missing}" in result.stderr

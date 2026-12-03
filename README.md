@@ -149,7 +149,7 @@ make stop
 |---|---|
 | `make setup` | Создаёт `.venv` интерпретатором `python3.12` (другой: `make setup PYTHON=/путь/python3.12`), устанавливает `requirements.txt`, выполняет `pip check`. Существующее окружение Python 3.12 используется повторно |
 | `make all` | Полный цикл из 8 этапов, таблица ниже |
-| `make monitoring` | Проверяет наличие результатов `make all`, файлов реквизитов Telegram и демона Docker, задаёт права чтения конфигураций мониторинга, при отсутствии файла сценария выбирает S0, запускает `docker compose up -d` и ждёт готовности Prometheus, Alertmanager и `/metrics` (до 90 с, `WAIT_SECONDS`). Модель не обучается |
+| `make monitoring` | Проверяет наличие результатов `make all`, файлов реквизитов Telegram и демона Docker, задаёт права чтения конфигураций мониторинга, при отсутствии файла сценария выбирает S0, запускает `docker compose up -d` и ждёт готовности Prometheus, Alertmanager и `/metrics` (до 90 с, `WAIT_SECONDS`). Успех — только если экспортёр публикует все три метрики: `ml_model_f1_score`, `ml_model_f1_reference` и `ml_model_f1_threshold`. Модель не обучается |
 | `make test` | `pytest -q -ra`, затем `promtool check rules`, `promtool test rules` и `amtool check-config` — локальными инструментами из PATH или `.venv/bin`, при их отсутствии — образами Docker Compose (включая `promtool check config`). Без инструментов и Docker завершается ошибкой |
 | `make stop` | `docker compose down`: удаляет контейнеры и сеть только этого проекта; тома `prometheus-data` и `alertmanager-data`, данные и модель сохраняются |
 | `make switch SCENARIO=S3 [INTENSITY=70]` | Переключение сценария экспортёра |
@@ -284,7 +284,7 @@ make test
 | `tests/test_evidently.py`, `test_monitor_drift.py` | PSI Evidently, обнаружение дрейфа `AGE` и Target Drift, согласованность входных отчётов |
 | `tests/test_fairness.py` | DPD, DI, TPR, FPR на вручную рассчитанных примерах, границы правила четырёх пятых, неопределённые показатели, согласованность CSV и JSON |
 | `tests/test_quality_monitoring.py` | Эксперименты F1 от PSI, экспортёр: F1 по порогу из метаданных, переключение сценариев, отсутствие F1 при ошибках и восстановление; правила Prometheus и `promtool` |
-| `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; `make stop` без удаления томов |
+| `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; отказ `make monitoring` без фактического F1 при опубликованном пороге; `make stop` без удаления томов |
 
 Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
 

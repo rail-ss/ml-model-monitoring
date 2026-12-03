@@ -13,7 +13,7 @@
 | 3 | `make all` | Сообщение «Полный цикл завершён: все 8 этапов выполнены без ошибок» (около 3 мин на 4-ядерном CPU) |
 | 4 | `make test` | «Тесты и проверки конфигураций мониторинга пройдены» (около 5 мин) |
 | 5 | Реквизиты Telegram в `~/.config/ml-model-monitoring/alertmanager/` по [README, «Telegram»](../README.md#подключение-telegram) | Файлы `telegram_bot_token` и `telegram_chat_id` существуют, в репозитории их нет |
-| 6 | `make monitoring` | Три адреса «готов», строки `ml_model_f1_*`, сообщение «Мониторинг запущен» |
+| 6 | `make monitoring` | Три адреса «готов», строки `ml_model_f1_score`, `ml_model_f1_reference`, `ml_model_f1_threshold`, сообщение «Мониторинг запущен» |
 | 7 | `make switch SCENARIO=S0` | Активный сценарий S0 |
 | 8 | Открыть вкладки браузера | README; `docs/experiment_results.md`; `reports/evidently/s1_drift_report.html` и `s2_drift_report.html`; Prometheus `http://127.0.0.1:9090/query` с запросом `ml_model_f1_score` (вкладка Graph, диапазон 15 мин) и `http://127.0.0.1:9090/alerts`; Alertmanager `http://127.0.0.1:9093`; чат Telegram |
 
