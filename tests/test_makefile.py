@@ -11,7 +11,9 @@ make monitoring и make check-monitoring-config проверяются в коп
 
 import os
 import shutil
+import signal
 import subprocess
+import time
 
 import pytest
 
@@ -201,17 +203,26 @@ exit 0
 fi
 exit 0
 ''')
-    amtool = fake_tool(tmp_path / "amtool", f'echo "amtool $*" >> "{log}"\nexit 0\n')
+    # amtool: для check-config записывает шаблоны, подключённые во временной копии alertmanager.yml.
+    amtool = fake_tool(tmp_path / "amtool", f'''if [ "$1" = "check-config" ]; then
+  echo "templates $(grep -A1 '^templates:' "$2" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$2")/templates")" >> "{log}"
+fi
+exit "${{AMTOOL_STATUS:-0}}"
+''')
     missing_secrets = tmp_path / "missing-secrets"
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
 
-    def run(output, local=True):
+    def run(output, local=True, amtool_status=0):
         tools = ([f"PROMTOOL={promtool}", f"AMTOOL={amtool}"] if local
                  else [f"PROMTOOL={tmp_path / 'absent' / 'promtool'}"])
         result = run_make(project, "check-monitoring-config", *tools,
                           f"ALERTMANAGER_SECRETS_DIR={missing_secrets}", bin_dir=bin_dir,
-                          env={"CONFIG_OUTPUT": output})
+                          env={"CONFIG_OUTPUT": output, "TMPDIR": str(temp_root),
+                               "AMTOOL_STATUS": str(amtool_status)})
         return result, log.read_text() if log.exists() else ""
 
+    run.temp_root = temp_root
     return project, missing_secrets, run
 
 
@@ -233,7 +244,7 @@ def test_config_check_resolves_rules_of_checked_project(config_check):
     result, log = run(CONFIG_OK)
     assert result.returncode == 0, result.stderr
     assert f"rule_files -rules/*.yml -> {(project / 'monitoring/rules').resolve()}" in log
-    assert "amtool check-config monitoring/alertmanager.yml" in log
+    assert f"templates -templates/*.tmpl -> {(project / 'monitoring/templates').resolve()}" in log
 
 
 @pytest.mark.parametrize("local", [True, False])
@@ -264,3 +275,37 @@ def test_real_config_check_rejects_unknown_field(tmp_path):
                       f"AMTOOL={REAL_TOOLS[1]}")
     assert result.returncode != 0
     assert "unknown_field" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("output, amtool_status, local", [
+    (CONFIG_OK, 0, True), (CONFIG_NO_RULES, 0, True), (CONFIG_OK, 1, True),
+    (CONFIG_OK, 0, False), (CONFIG_NO_RULES, 0, False),
+])
+def test_config_check_removes_temporary_directory(config_check, output, amtool_status, local):
+    """Временный каталог (копии конфигураций или пустой каталог реквизитов) удаляется всегда."""
+    _, _, run = config_check
+    result, _ = run(output, local=local, amtool_status=amtool_status)
+    assert (result.returncode == 0) == (output == CONFIG_OK and amtool_status == 0)
+    assert list(run.temp_root.iterdir()) == []
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_config_check_cleans_up_when_interrupted(tmp_path, sig):
+    """Прерывание группы процессов (как Ctrl+C) во время проверки не оставляет временный каталог."""
+    project = copy_project(tmp_path)
+    promtool = fake_tool(tmp_path / "promtool", '[ "$1" = "--version" ] && exit 0\nexec sleep 30\n')
+    amtool = fake_tool(tmp_path / "amtool", "exit 0\n")
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    process = subprocess.Popen(["make", "-C", str(project), "check-monitoring-config",
+                                f"PROMTOOL={promtool}", f"AMTOOL={amtool}"],
+                               env={**os.environ, "TMPDIR": str(temp_root)}, start_new_session=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while not list(temp_root.iterdir()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert list(temp_root.iterdir()), "проверка не создала временный каталог"
+    time.sleep(0.3)
+    os.killpg(process.pid, sig)
+    assert process.wait(timeout=15) != 0
+    assert list(temp_root.iterdir()) == []

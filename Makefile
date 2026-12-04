@@ -125,12 +125,14 @@ test: check-venv
 	@$(MAKE) check-monitoring-config
 	@echo 'Тесты и проверки конфигураций мониторинга пройдены.'
 
-# Локально prometheus.yml проверяется во временной копии, где путь контейнера к правилам
-# /etc/prometheus/rules/ заменён ссылкой на monitoring/rules этого проекта.
+# Локально prometheus.yml и alertmanager.yml проверяются во временных копиях, где пути
+# контейнера к правилам и шаблонам заменены ссылками на monitoring/rules и
+# monitoring/templates этого проекта; иначе шаблоны не нашлись бы и не проверялись.
+# Временный каталог удаляется и при ошибке, и при прерывании.
 check-monitoring-config:
 	@echo '==> Проверка prometheus.yml с правилами, тестов правил и конфигурации Alertmanager'
 	@export PATH="$(abspath $(VENV))/bin:$$PATH"; \
-	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
 	if command -v $(PROMTOOL) >/dev/null && command -v $(AMTOOL) >/dev/null; then \
 		echo "Локальные $$($(PROMTOOL) --version 2>&1 | head -1) и $$($(AMTOOL) --version 2>&1 | head -1)"; \
 		ln -s "$(CURDIR)/monitoring/rules" "$$tmp/rules"; \
@@ -138,7 +140,10 @@ check-monitoring-config:
 		config=$$($(PROMTOOL) check config "$$tmp/prometheus.yml" 2>&1) || { echo "$$config" >&2; exit 1; }; \
 		echo "$$config"; \
 		$(PROMTOOL) test rules monitoring/tests/model_alerts_test.yml; \
-		$(AMTOOL) check-config monitoring/alertmanager.yml; \
+		ln -s "$(CURDIR)/monitoring/templates" "$$tmp/templates"; \
+		ls "$$tmp"/templates/*.tmpl >/dev/null 2>&1 || { echo 'ОШИБКА: нет шаблонов monitoring/templates/*.tmpl.' >&2; exit 1; }; \
+		sed 's#/etc/alertmanager/templates/#templates/#' monitoring/alertmanager.yml > "$$tmp/alertmanager.yml"; \
+		$(AMTOOL) check-config "$$tmp/alertmanager.yml"; \
 	elif $(COMPOSE) version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then \
 		chmod 644 $(MONITORING_FILES); chmod 755 $(MONITORING_DIRS); \
 		export ALERTMANAGER_SECRETS_DIR="$$tmp"; \
@@ -152,7 +157,7 @@ check-monitoring-config:
 		exit 1; \
 	fi; \
 	{ grep -qF '$(RULE_FILES_FOUND)' <<<"$$config" && grep -qF '$(RULES_FOUND)' <<<"$$config"; } || { \
-		echo 'ОШИБКА: prometheus.yml не подключил правила monitoring/rules: в выводе promtool check config нет строк «$(RULE_FILES_FOUND)» и «$(RULES_FOUND)».' >&2; exit 1; }
+		echo 'ОШИБКА: prometheus.yml не подключил правила monitoring/rules: в выводе promtool check config нет строк «$(RULE_FILES_FOUND)» и «$(RULES_FOUND)» (вывод — выше; проверено с promtool 3.13.5).' >&2; exit 1; }
 
 # Мониторинг использует готовые модель и отчёты make all и не обучает модель.
 monitoring: check-venv

@@ -148,28 +148,29 @@ make test         # pytest и проверки конфигураций мони
 ```bash
 make switch SCENARIO=S0
 make monitoring   # Prometheus, Alertmanager, экспортёр; ожидание готовности до 120 с
+.venv/bin/python -m src.monitoring_check ready --scenario S0 --healthy
 ```
 
-Ожидается «Мониторинг запущен»: цель `model` в состоянии up, правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены, Prometheus принял F1 = 0.5524 (сценарий S0) и порог 0.5300, активных алертов нет.
+`make monitoring` завершается строкой «Мониторинг запущен»: цель `model` в состоянии up, правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены, Prometheus принял F1 = 0.5524 (сценарий S0) и порог 0.5300. `ready --healthy` дожидается нормы — F1 не ниже порога и ни одного алерта проекта в Pending или Firing — и печатает «Норма подтверждена».
 
 **4. Деградация S3 и FIRING.**
 
 ```bash
 make switch SCENARIO=S3
-.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing   # до 3 мин
+.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing --scenario S3   # до 3 мин
 ```
 
-Команда завершается, когда алерт находится в Firing в Prometheus и активен в Alertmanager, обычно через 50–70 с; затем в Telegram приходит `[FIRING] Сработал алерт: ModelF1Degradation`. Переходите к этапу 5 только после этого сообщения. Если срок истёк, команда завершается с ненулевым кодом, сценарий остаётся S3 — причину ищите по [incident_response.md](docs/incident_response.md#недоступность-метрик-modelmetricsunavailable).
+Команда завершается, когда алерт сценария S3 находится в Firing в Prometheus и активен в Alertmanager, обычно через 50–70 с; затем в Telegram приходит `[FIRING] Сработал алерт: ModelF1Degradation`. Переходите к этапу 5 только после этого сообщения. Если срок истёк, команда завершается с ненулевым кодом, сценарий остаётся S3 — причину ищите по [incident_response.md](docs/incident_response.md#недоступность-метрик-modelmetricsunavailable).
 
 **5. Возврат к S0 и RESOLVED.**
 
 ```bash
 make switch SCENARIO=S0
 .venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state inactive
-.venv/bin/python -m src.monitoring_check ready --scenario S0
+.venv/bin/python -m src.monitoring_check ready --scenario S0 --healthy
 ```
 
-Алерт уходит из Prometheus и Alertmanager обычно через 10–30 с, `[RESOLVED] Алерт завершён: ModelF1Degradation` приходит в течение 1–1,5 мин после переключения; `ready --scenario S0` показывает F1 S0 и порог, принятые Prometheus.
+Алерт уходит из Prometheus и Alertmanager обычно через 10–30 с, `[RESOLVED] Алерт завершён: ModelF1Degradation` приходит в течение 1–1,5 мин после переключения. Завершение алерта само по себе не означает восстановления — `ModelF1Degradation` завершается и при исчезновении ряда F1; восстановление подтверждает `ready --scenario S0 --healthy`: F1 S0 не ниже порога и ни одного алерта проекта. Недоступность API Prometheus или Alertmanager не принимается ни за Firing, ни за завершение: команда ждёт до срока и завершается ошибкой.
 
 **6. Остановка.**
 
@@ -291,11 +292,12 @@ make switch SCENARIO=S3 INTENSITY=70     # уровень S3: 0, 10, …, 100
 Проверка работающего мониторинга одной командой — те же проверки, что в `make monitoring`, и ожидание состояния алерта:
 
 ```bash
-.venv/bin/python -m src.monitoring_check ready [--scenario S0]          # цели, правила, F1 в Prometheus, активные алерты
-.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing   # или --state inactive
+.venv/bin/python -m src.monitoring_check ready [--scenario S0] [--healthy]   # цели, правила, F1 в Prometheus, активные алерты
+.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing [--scenario S3]   # или --state inactive
+.venv/bin/python -m src.monitoring_check alert ModelMetricsUnavailable --state firing             # или --state inactive
 ```
 
-Срок ожидания — `--timeout` (120 с для `ready`, 180 с для `alert`), HTTP-запрос — `--request-timeout` (5 с); при истечении срока выводится причина и код 1. Те же сведения вручную:
+Срок ожидания — `--timeout` (120 с для `ready`, 180 с для `alert`), HTTP-запрос целиком, включая медленную передачу ответа, — не дольше `--request-timeout` (5 с) и не дольше остатка срока; при истечении срока выводится причина и код 1. Запросы идут напрямую, без прокси из переменных окружения; поддерживаются адреса `http://` (`--prometheus-url`, `--alertmanager-url`, `--exporter-url`). Те же сведения вручную:
 
 ```bash
 curl -fsS http://127.0.0.1:8000/metrics | grep '^ml_model_f1_'
@@ -327,12 +329,12 @@ make test
 | `tests/test_evidently.py`, `test_monitor_drift.py` | PSI Evidently, обнаружение дрейфа `AGE` и Target Drift, согласованность входных отчётов |
 | `tests/test_fairness.py` | DPD, DI, TPR, FPR на вручную рассчитанных примерах, границы правила четырёх пятых, неопределённые показатели, согласованность CSV и JSON |
 | `tests/test_quality_monitoring.py` | Эксперименты F1 от PSI, экспортёр: F1 по порогу из метаданных, переключение сценариев, отсутствие F1 при ошибках и восстановление; правила Prometheus и `promtool` |
-| `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; ограниченное ожидание готовности и отказ при неготовности; проверка конфигураций без каталога реквизитов Telegram; подключение правил проверяемого проекта и отказ при коде 0 без найденных правил; с настоящими `promtool` и `amtool` — загрузка двух правил и отказ при неизвестном поле `prometheus.yml`; `make stop` без удаления томов |
-| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; ожидание Firing и завершения алерта |
+| `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; ограниченное ожидание готовности и отказ при неготовности; проверка конфигураций без каталога реквизитов Telegram; подключение правил проверяемого проекта и отказ при коде 0 без найденных правил; удаление временного каталога при ошибке и прерывании; локальная проверка шаблонов `monitoring/templates`; с настоящими `promtool` и `amtool` — загрузка двух правил и отказ при неизвестном поле `prometheus.yml`; `make stop` без удаления томов |
+| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, медленная передача заголовков и тела, прокси из окружения, некорректные ответы API, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; подтверждение нормы (`--healthy`), недоступный API не считается завершением алерта; ожидание Firing с фильтром сценария и завершения алерта |
 
 Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Результаты `make all` используются целиком: при частично скопированных результатах тесты на данных проекта завершаются ошибкой об отсутствующем файле, а не пропускаются. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
 
-Правила проверяются `promtool test rules` по `monitoring/tests/model_alerts_test.yml`: нормальный F1, нарушение короче `for`, устойчивое снижение и восстановление, недоступность экспортёра, отсутствие F1 при `up = 1`. `prometheus.yml` подключает правила по пути контейнера `/etc/prometheus/rules/*.yml`, поэтому локальный `promtool check config` проверяет временную копию `prometheus.yml`, в которой этот путь указывает на `monitoring/rules` проверяемого проекта; в Compose проверяется исходный файл в контейнере. В обоих случаях `make test` требует в выводе строки `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`: код 0 без них означает, что шаблон `rule_files` не нашёл файлов. `amtool check-config` не читает файлы токена и chat ID; при проверке образом Compose вместо каталога реквизитов подключается пустой временный каталог, поэтому `make test` выполняется до подготовки реквизитов Telegram. Prometheus и Alertmanager в контейнерах читают конфигурации от `nobody`; при клонировании с `umask 077` файлы недоступны, поэтому `make monitoring` и `make test` выставляют права 644 на файлы конфигураций, правил, тестов и шаблона и 755 на их каталоги. Экспортёр работает от `root` контейнера; при `userns-remap` и `umask 077` он не прочитает данные проекта — используйте rootful или rootless Docker.
+Правила проверяются `promtool test rules` по `monitoring/tests/model_alerts_test.yml`: нормальный F1, нарушение короче `for`, устойчивое снижение и восстановление, недоступность экспортёра, отсутствие F1 при `up = 1`. `prometheus.yml` подключает правила по пути контейнера `/etc/prometheus/rules/*.yml`, поэтому локальный `promtool check config` проверяет временную копию `prometheus.yml`, в которой этот путь указывает на `monitoring/rules` проверяемого проекта; в Compose проверяется исходный файл в контейнере. В обоих случаях `make test` требует в выводе строки `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`: код 0 без них означает, что шаблон `rule_files` не нашёл файлов. `alertmanager.yml` подключает шаблон по пути контейнера `/etc/alertmanager/templates/*.tmpl`; шаблон, не найденный по этому пути, `amtool` пропускает без ошибки, поэтому локально проверяется временная копия, где путь указывает на `monitoring/templates`. Временные копии удаляются и при ошибке, и при прерывании. `amtool check-config` не читает файлы токена и chat ID (требуется только, чтобы `bot_token_file` и `chat_id_file` были заданы); при проверке образом Compose вместо каталога реквизитов подключается пустой временный каталог, поэтому `make test` выполняется до подготовки реквизитов Telegram. Prometheus и Alertmanager в контейнерах читают конфигурации от `nobody`; при клонировании с `umask 077` файлы недоступны, поэтому `make monitoring` и `make test` выставляют права 644 на файлы конфигураций, правил, тестов и шаблона и 755 на их каталоги. Экспортёр работает от `root` контейнера; при `userns-remap` и `umask 077` он не прочитает данные проекта — используйте rootful или rootless Docker.
 
 ## Запуск модулей без Makefile
 

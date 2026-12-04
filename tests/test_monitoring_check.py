@@ -23,17 +23,21 @@ METRICS = {
     "ml_model_f1_threshold": "ml_model_f1_threshold 0.53",
 }
 HANG = object()
+# Медленный ответ: байт каждые 0,2 с — меньше тайм-аута сокета, поэтому каждая операция
+# чтения успевает, а весь ответ растягивается на десятки секунд.
+TRICKLE_HEADERS = object()
+TRICKLE_BODY = object()
 
 
 def _success(data):
     return {"status": "success", "data": data}
 
 
-def stack_responses(scenario="S0", alerts=(), alertmanager=()):
+def stack_responses(scenario="S0", alerts=(), alertmanager=(), f1="0.5524"):
     """Ответы работающего стека: цель up, оба правила ok, F1 и порог приняты Prometheus."""
     exposition = "".join(f"# TYPE {name} gauge\n{line}\n" for name, line in METRICS.items())
     score = {"metric": {"__name__": "ml_model_f1_score", "job": "model", "scenario": scenario,
-                        "intensity": "50" if scenario == "S3" else ""}, "value": [0, "0.5524"]}
+                        "intensity": "50" if scenario == "S3" else ""}, "value": [0, f1]}
     threshold = {"metric": {"__name__": "ml_model_f1_threshold", "job": "model"},
                  "value": [0, "0.53"]}
     return {
@@ -70,12 +74,32 @@ class FakeStack:
                 if response is HANG:
                     stack.release.wait(30)
                     return
+                if response in (TRICKLE_HEADERS, TRICKLE_BODY):
+                    self._trickle(response is TRICKLE_HEADERS)
+                    return
                 status, body = response
                 payload = body if isinstance(body, str) else json.dumps(body)
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(payload.encode())
+
+            def _trickle(self, headers):
+                if headers:
+                    fast = b"HTTP/1.1 200 OK\r\n"
+                    slow = b"X-Slow: " + b"x" * 200 + b"\r\nContent-Length: 0\r\n\r\n"
+                else:
+                    fast = b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n"
+                    slow = b"y" * 200
+                try:
+                    self.wfile.write(fast)
+                    for byte in slow:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        if stack.release.wait(0.2):
+                            return
+                except OSError:
+                    pass
 
             def log_message(self, *args):
                 pass
@@ -260,3 +284,105 @@ def test_alert_waits_until_firing(stack, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert "Prometheus — pending" in out and "Prometheus — firing" in out
+
+
+@pytest.mark.parametrize("mode", [TRICKLE_HEADERS, TRICKLE_BODY], ids=["headers", "body"])
+def test_slow_response_is_bounded(stack, capsys, mode):
+    """Медленная передача заголовков или тела прерывается по общему сроку запроса."""
+    responses = stack_responses()
+    responses["/metrics"] = mode
+    code, elapsed = run("ready", stack(responses).url, timeout="1.5", request_timeout="0.5")
+    assert code == 1
+    assert elapsed < 4
+    assert "ответ не получен за" in capsys.readouterr().err
+
+
+def test_proxy_environment_is_ignored(stack, monkeypatch):
+    """Проверка обращается к сервисам напрямую, а не через HTTP_PROXY окружения."""
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "")
+    code, _ = run("ready", stack().url)
+    assert code == 0
+
+
+def test_healthy_confirms_recovery(stack, capsys):
+    code, _ = run("ready", stack().url, "--scenario", "S0", "--healthy")
+    assert code == 0
+    assert "Норма подтверждена: F1 = 0.5524 не ниже порога 0.5300, алертов нет" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("responses, message", [
+    (stack_responses(scenario="S3", f1="0.5083"), "F1 = 0.5083 ниже порога 0.5300"),
+    (stack_responses(alerts=[{"labels": {"alertname": "ModelMetricsUnavailable"}, "state": "pending"}]),
+     "активны алерты: ModelMetricsUnavailable (pending)"),
+])
+def test_healthy_rejects_degradation_or_active_alert(stack, capsys, responses, message):
+    """Исчезновение алерта или наличие F1 ещё не восстановление: нужна норма F1 без алертов."""
+    code, _ = run("ready", stack(responses).url, "--healthy", timeout="0.5")
+    assert code == 1
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path", ["/api/v1/alerts", "/api/v2/alerts"])
+def test_unavailable_api_is_not_resolved(stack, capsys, path):
+    """Недоступный API Prometheus или Alertmanager не принимается за завершение алерта."""
+    responses = stack_responses()
+    responses[path] = (503, "Service Unavailable")
+    code, _ = run("alert", stack(responses).url, "ModelF1Degradation", "--state", "inactive",
+                  timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "HTTP 503" in err
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/v2/alerts", {"error": "unexpected"}),
+    ("/api/v1/alerts", {"status": "success", "data": {"alerts": {"bad": 1}}}),
+    ("/api/v1/alerts", {"status": "error", "error": "query timed out"}),
+    ("/api/v1/alerts", "not json"),
+])
+def test_malformed_api_response_is_an_error(stack, capsys, path, body):
+    responses = stack_responses()
+    responses[path] = (200, body)
+    code, _ = run("alert", stack(responses).url, "ModelF1Degradation", "--state", "inactive",
+                  timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err and path in err
+
+
+def test_malformed_query_value_is_an_error(stack, capsys):
+    responses = stack_responses()
+    responses["/api/v1/query"] = (200, _success({"result": [{"metric": {}, "value": [0]}]}))
+    code, _ = run("ready", stack(responses).url, timeout="0.5")
+    assert code == 1
+    assert "неожиданный формат значения" in capsys.readouterr().err
+
+
+def test_alert_scenario_filter(stack, capsys):
+    """Firing другого сценария не засчитывается как ожидаемая деградация."""
+    other = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S1"}, "state": "firing"}
+    other_am = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S1"},
+                "status": {"state": "active"}}
+    fake = stack(stack_responses(alerts=[other], alertmanager=[other_am]))
+    code, _ = run("alert", fake.url, "ModelF1Degradation", "--state", "firing", "--scenario", "S3",
+                  timeout="0.5")
+    assert code == 1
+    code, _ = run("alert", fake.url, "ModelF1Degradation", "--state", "firing", "--scenario", "S1",
+                  timeout="0.5")
+    assert code == 0
+
+
+def test_alert_scenario_requires_degradation_alert(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        monitoring_check.main(["alert", "ModelMetricsUnavailable", "--state", "firing",
+                               "--scenario", "S0"])
+    assert exit_info.value.code == 2
+    assert "только к ModelF1Degradation" in capsys.readouterr().err
+
+
+def test_only_http_urls(capsys):
+    code, _ = run("ready", "https://127.0.0.1:1", timeout="0.3")
+    assert code == 1
+    assert "только адреса http://" in capsys.readouterr().err
