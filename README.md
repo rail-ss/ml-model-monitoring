@@ -108,7 +108,8 @@ flowchart LR
     ├── incident_response.md   реагирование на события мониторинга
     ├── demo_script.md         сценарий демонстрации, вопросы и ответы
     ├── images/                графики и скриншоты отчётов Evidently
-    └── evidence/issue-6/      скриншоты испытаний Prometheus, Alertmanager и Telegram
+    ├── evidence/issue-6/      скриншоты испытаний Prometheus, Alertmanager и Telegram
+    └── evidence/issue-7/      выписки из отчётов испытаний текущей ревизии
 ```
 
 | Каталог или файл | Содержимое | Хранение |
@@ -286,7 +287,7 @@ make test
 | `tests/test_quality_monitoring.py` | Эксперименты F1 от PSI, экспортёр: F1 по порогу из метаданных, переключение сценариев, отсутствие F1 при ошибках и восстановление; правила Prometheus и `promtool` |
 | `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; отказ `make monitoring` без фактического F1 при опубликованном пороге; `make stop` без удаления томов |
 
-Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
+Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Результаты `make all` используются целиком: при частично скопированных результатах тесты на данных проекта завершаются ошибкой об отсутствующем файле, а не пропускаются. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
 
 Правила проверяются `promtool test rules` по `monitoring/tests/model_alerts_test.yml`: нормальный F1, нарушение короче `for`, устойчивое снижение и восстановление, недоступность экспортёра, отсутствие F1 при `up = 1`. `prometheus.yml` и `alertmanager.yml` ссылаются на пути внутри контейнеров, поэтому `promtool check config` выполняется образом Compose:
 
@@ -331,6 +332,7 @@ labels = model.predict(data)                          # proba >= порога и
 | [docs/demo_script.md](docs/demo_script.md) | Подготовка и ход демонстрации, время срабатывания алертов, вопросы и ответы |
 | [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently |
 | [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга |
+| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов контейнерного и офлайн-испытания текущей ревизии со статусами проверок |
 
 ## Ограничения
 
@@ -342,3 +344,4 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
+- Контейнерное испытание текущей ревизии, включая команды Makefile и доставку в Telegram, выполнено в адаптированной испытательной конфигурации; веб-интерфейсы Prometheus и Alertmanager в браузере на ней не проверялись ([experiment_results.md](docs/experiment_results.md#испытание-текущей-ревизии-с-makefile)).

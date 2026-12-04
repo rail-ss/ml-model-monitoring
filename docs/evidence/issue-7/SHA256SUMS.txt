@@ -1,0 +1,2 @@
+1f752d4f65216b44f48051fb7a47a6949d3a370a3121cbdec972b01b4e6ee6d5  full-stack-trial.json
+2261eabadb0d7fc748b06a04f3d02c7786be35ff9910ee08cfd97c9cb4754d79  offline-trial.json
