@@ -4,7 +4,7 @@
 #   make setup       виртуальное окружение и зависимости
 #   make all         полный цикл: данные → модель → сценарии → Evidently → fairness → F1 от PSI
 #   make monitoring  Prometheus, Alertmanager и экспортёр метрик (без обучения модели)
-#   make test        pytest и проверки правил Prometheus и конфигурации Alertmanager
+#   make test        pytest и проверки конфигураций Prometheus и Alertmanager, правил и их тестов
 #   make stop        остановка сервисов проекта, тома с данными сохраняются
 
 SHELL := /bin/bash
@@ -18,10 +18,13 @@ PYTHON ?= python3.12
 VENV ?= .venv
 PY := $(VENV)/bin/python
 COMPOSE ?= docker compose
+PROMTOOL ?= promtool
+AMTOOL ?= amtool
 ALERTMANAGER_SECRETS_DIR ?= $(HOME)/.config/ml-model-monitoring/alertmanager
 export ALERTMANAGER_SECRETS_DIR
-# Ожидание готовности сервисов в make monitoring, секунды.
-WAIT_SECONDS ?= 90
+# Общий срок ожидания готовности в make monitoring и тайм-аут одного HTTP-запроса, секунды.
+WAIT_SECONDS ?= 120
+REQUEST_TIMEOUT ?= 5
 SCENARIO ?= S0
 INTENSITY ?=
 
@@ -35,6 +38,10 @@ MONITORING_INPUTS := models/catboost_model.cbm models/model_metadata.json \
 MONITORING_FILES := monitoring/prometheus.yml monitoring/alertmanager.yml \
 	monitoring/rules/*.yml monitoring/templates/*.tmpl monitoring/tests/*.yml
 MONITORING_DIRS := monitoring/rules monitoring/templates monitoring/tests
+# promtool check config завершается с кодом 0 и без найденных правил, поэтому проверяется
+# и вывод: prometheus.yml подключает один файл правил с двумя алертами.
+RULE_FILES_FOUND := SUCCESS: 1 rule files found
+RULES_FOUND := SUCCESS: 2 rules found
 
 # $(call stage,номер,описание,модуль): этап make all или отдельная команда.
 define stage
@@ -50,7 +57,7 @@ help:
 	@echo '  make setup       создать $(VENV) ($(PYTHON)) и установить зависимости requirements.txt'
 	@echo '  make all         полный цикл: данные, модель, сценарии S0–S3, Evidently, fairness, F1 от PSI'
 	@echo '  make monitoring  запустить Prometheus, Alertmanager и экспортёр (нужны результаты make all)'
-	@echo '  make test        pytest и проверки правил Prometheus и конфигурации Alertmanager'
+	@echo '  make test        pytest и проверки конфигураций Prometheus и Alertmanager (без реквизитов Telegram)'
 	@echo '  make stop        остановить сервисы проекта (тома сохраняются)'
 	@echo 'Отдельные этапы: make dataset | data | train | verify | drift | evidently | fairness | quality'
 	@echo 'Сценарий экспортёра: make switch SCENARIO=S3 [INTENSITY=70]'
@@ -109,33 +116,43 @@ fairness: check-venv
 quality: check-venv
 	$(call stage,8/8,Эксперименты F1 от PSI и графики,src.quality_experiment)
 
-# Правила проверяются локальным promtool (в PATH или $(VENV)/bin), иначе — образами Compose.
+# Конфигурации проверяются локальными promtool и amtool (в PATH или $(VENV)/bin), иначе — образами
+# Compose. Реквизиты Telegram не нужны: amtool не читает файлы токена и chat ID, а в Compose вместо
+# каталога реквизитов подключается пустой временный каталог.
 test: check-venv
 	@echo '==> pytest'
 	@PATH="$(abspath $(VENV))/bin:$$PATH" $(PY) -m pytest -q -ra
 	@$(MAKE) check-monitoring-config
 	@echo 'Тесты и проверки конфигураций мониторинга пройдены.'
 
+# Локально prometheus.yml проверяется во временной копии, где путь контейнера к правилам
+# /etc/prometheus/rules/ заменён ссылкой на monitoring/rules этого проекта.
 check-monitoring-config:
-	@echo '==> Проверка правил Prometheus и конфигурации Alertmanager'
+	@echo '==> Проверка prometheus.yml с правилами, тестов правил и конфигурации Alertmanager'
 	@export PATH="$(abspath $(VENV))/bin:$$PATH"; \
-	if command -v promtool >/dev/null && command -v amtool >/dev/null; then \
-		echo "Локальные $$(promtool --version 2>&1 | head -1) и $$(amtool --version 2>&1 | head -1)"; \
-		promtool check rules monitoring/rules/model_alerts.yml; \
-		promtool test rules monitoring/tests/model_alerts_test.yml; \
-		amtool check-config monitoring/alertmanager.yml; \
-		echo 'prometheus.yml ссылается на пути контейнера и проверяется promtool в Docker Compose.'; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	if command -v $(PROMTOOL) >/dev/null && command -v $(AMTOOL) >/dev/null; then \
+		echo "Локальные $$($(PROMTOOL) --version 2>&1 | head -1) и $$($(AMTOOL) --version 2>&1 | head -1)"; \
+		ln -s "$(CURDIR)/monitoring/rules" "$$tmp/rules"; \
+		sed 's#/etc/prometheus/rules/#rules/#' monitoring/prometheus.yml > "$$tmp/prometheus.yml"; \
+		config=$$($(PROMTOOL) check config "$$tmp/prometheus.yml" 2>&1) || { echo "$$config" >&2; exit 1; }; \
+		echo "$$config"; \
+		$(PROMTOOL) test rules monitoring/tests/model_alerts_test.yml; \
+		$(AMTOOL) check-config monitoring/alertmanager.yml; \
 	elif $(COMPOSE) version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then \
 		chmod 644 $(MONITORING_FILES); chmod 755 $(MONITORING_DIRS); \
-		$(COMPOSE) run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml; \
-		$(COMPOSE) run --rm --no-deps --entrypoint /bin/promtool prometheus check rules /etc/prometheus/rules/model_alerts.yml; \
+		export ALERTMANAGER_SECRETS_DIR="$$tmp"; \
+		config=$$($(COMPOSE) run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml 2>&1) || { echo "$$config" >&2; exit 1; }; \
+		echo "$$config"; \
 		$(COMPOSE) run --rm --no-deps -v "$(CURDIR)/monitoring/tests:/etc/prometheus/tests:ro" \
 			--entrypoint /bin/promtool prometheus test rules /etc/prometheus/tests/model_alerts_test.yml; \
 		$(COMPOSE) run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml; \
 	else \
-		echo 'ОШИБКА: правила мониторинга не проверены — нет promtool и amtool в PATH и недоступен Docker. Установите их или Docker (README, «Тесты»).' >&2; \
+		echo 'ОШИБКА: конфигурации мониторинга не проверены — нет promtool и amtool в PATH и недоступен Docker. Установите их или Docker (README, «Тесты»).' >&2; \
 		exit 1; \
-	fi
+	fi; \
+	{ grep -qF '$(RULE_FILES_FOUND)' <<<"$$config" && grep -qF '$(RULES_FOUND)' <<<"$$config"; } || { \
+		echo 'ОШИБКА: prometheus.yml не подключил правила monitoring/rules: в выводе promtool check config нет строк «$(RULE_FILES_FOUND)» и «$(RULES_FOUND)».' >&2; exit 1; }
 
 # Мониторинг использует готовые модель и отчёты make all и не обучает модель.
 monitoring: check-venv
@@ -157,21 +174,10 @@ monitoring: check-venv
 	@$(COMPOSE) config -q
 	@echo '==> Запуск Prometheus, Alertmanager и экспортёра'
 	@$(COMPOSE) up -d
-	@echo "==> Ожидание готовности сервисов (до $(WAIT_SECONDS) с)"
-	@for url in http://127.0.0.1:9090/-/ready http://127.0.0.1:9093/-/ready http://127.0.0.1:8000/metrics; do \
-		ok=""; for i in $$(seq 1 $(WAIT_SECONDS)); do \
-			if curl -fsS -o /dev/null "$$url" 2>/dev/null; then ok=1; break; fi; sleep 1; \
-		done; \
-		[ -n "$$ok" ] || { echo "ОШИБКА: $$url не отвечает. Журнал: $(COMPOSE) logs --tail 50" >&2; $(COMPOSE) ps -a >&2; exit 1; }; \
-		echo "  $$url — готов"; \
-	done
-# Порог публикуется всегда, поэтому готовность требует и фактических F1: score и reference.
-	@metrics=$$(curl -fsS http://127.0.0.1:8000/metrics) || { echo 'ОШИБКА: http://127.0.0.1:8000/metrics не отвечает.' >&2; exit 1; }; \
-	missing=""; for m in ml_model_f1_score ml_model_f1_reference ml_model_f1_threshold; do \
-		grep -qE "^$$m[{ ]" <<<"$$metrics" || missing="$$missing $$m"; \
-	done; \
-	if [ -n "$$missing" ]; then echo "ОШИБКА: экспортёр отвечает, но не опубликованы метрики:$$missing; причина — в журнале: $(COMPOSE) logs model-exporter" >&2; exit 1; fi; \
-	grep '^ml_model_f1_' <<<"$$metrics"
+# Готовность: /-/ready Prometheus и Alertmanager, три метрики F1 экспортёра, цель model в
+# состоянии up, оба правила загружены и F1 принят Prometheus — в пределах общего срока.
+	@$(PY) -m src.monitoring_check ready --timeout $(WAIT_SECONDS) --request-timeout $(REQUEST_TIMEOUT) || { \
+		echo "ОШИБКА: мониторинг не готов. Журнал: $(COMPOSE) logs --tail 50" >&2; $(COMPOSE) ps -a >&2; exit 1; }
 	@echo 'Мониторинг запущен: Prometheus http://127.0.0.1:9090, Alertmanager http://127.0.0.1:9093, метрики http://127.0.0.1:8000/metrics'
 
 switch: check-venv

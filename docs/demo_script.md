@@ -11,13 +11,13 @@
 | 1 | `git clone …` и `cd ml-model-monitoring` | Чистый клон |
 | 2 | `make setup` | `.venv` с Python 3.12, зависимости установлены, `pip check` без ошибок (около 2 мин при пустом кэше pip) |
 | 3 | `make all` | Сообщение «Полный цикл завершён: все 8 этапов выполнены без ошибок» (около 3 мин на 4-ядерном CPU) |
-| 4 | `make test` | «Тесты и проверки конфигураций мониторинга пройдены» (около 5 мин) |
+| 4 | `make test` | «Тесты и проверки конфигураций мониторинга пройдены» (около 5 мин), в выводе `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`; реквизиты Telegram на этом шаге не нужны |
 | 5 | Реквизиты Telegram в `~/.config/ml-model-monitoring/alertmanager/` по [README, «Telegram»](../README.md#подключение-telegram) | Файлы `telegram_bot_token` и `telegram_chat_id` существуют, в репозитории их нет |
-| 6 | `make monitoring` | Три адреса «готов», строки `ml_model_f1_score`, `ml_model_f1_reference`, `ml_model_f1_threshold`, сообщение «Мониторинг запущен» |
-| 7 | `make switch SCENARIO=S0` | Активный сценарий S0 |
+| 6 | `make switch SCENARIO=S0` | Активный сценарий S0 |
+| 7 | `make monitoring` | Prometheus и Alertmanager готовы; строки `ml_model_f1_score`, `ml_model_f1_reference`, `ml_model_f1_threshold`; цель `model` — up; правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены; Prometheus принял F1 0.5524 (S0) и порог 0.5300; активных алертов нет; «Мониторинг запущен» |
 | 8 | Открыть вкладки браузера | README; `docs/experiment_results.md`; `reports/evidently/s1_drift_report.html` и `s2_drift_report.html`; Prometheus `http://127.0.0.1:9090/query` с запросом `ml_model_f1_score` (вкладка Graph, диапазон 15 мин) и `http://127.0.0.1:9090/alerts`; Alertmanager `http://127.0.0.1:9093`; чат Telegram |
 
-Перед началом убедитесь, что в Prometheus нет активных алертов, а в `/targets` цель `model` в состоянии UP. Если демонстрация проводится не на машине с Docker, веб-интерфейсы открываются через перенаправление портов 9090 и 9093 на loopback; публиковать порты на внешние интерфейсы не нужно. Если браузер недоступен, состояние алертов показывается через API: `curl -fsS http://127.0.0.1:9090/api/v1/alerts` (Prometheus) и `curl -fsS http://127.0.0.1:9093/api/v2/alerts` (Alertmanager).
+Непосредственно перед началом повторите проверку: `.venv/bin/python -m src.monitoring_check ready --scenario S0` — цель `model` в состоянии up, оба правила загружены, Prometheus принимает F1 S0, строка «Активные алерты Prometheus: нет». Если демонстрация проводится не на машине с Docker, веб-интерфейсы открываются через перенаправление портов 9090 и 9093 на loopback; публиковать порты на внешние интерфейсы не нужно. Если браузер недоступен, состояние алертов показывается через API: `curl -fsS http://127.0.0.1:9090/api/v1/alerts` (Prometheus) и `curl -fsS http://127.0.0.1:9093/api/v2/alerts` (Alertmanager).
 
 ## Ход демонстрации
 
@@ -53,7 +53,7 @@
 
 - **Показать:** `docs/images/fairness_comparison.png` и сводную таблицу в [experiment_results.md](experiment_results.md#fairness-по-полу).
 - **Ожидается:** DI 1,01–1,07 во всех выборках, в пределах 0,8–1,25; DPD положительна; FPR Difference отрицательна.
-- **Пояснить:** исключение `SEX` не гарантирует справедливости; TPR Difference меняет знак между Reference и S0 из-за выборочной изменчивости; в S3 TPR женщин снизился сильнее.
+- **Пояснить:** исключение `SEX` не гарантирует справедливости; TPR Difference меняет знак между Reference и S0, но изменение (около 1,7 стандартной ошибки разности) не выходит за пределы выборочной изменчивости; в S3 TPR женщин снизился сильнее.
 
 ### 7. F1 от PSI и обоснование порогов (2 мин)
 
@@ -68,28 +68,28 @@
 
 ### 9. Переключение на S3 (1 мин)
 
-- **Команда:** `make switch SCENARIO=S3`.
-- **Ожидается:** «Активный сценарий: S3»; через 10–20 с в Prometheus `ml_model_f1_score{scenario="S3",intensity="50"}` = 0,5083; на `/alerts` `ModelF1Degradation` в состоянии Pending.
+- **Команды:** `make switch SCENARIO=S3`, затем `.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing` — ожидание до 3 мин, выполняется на этапе 10.
+- **Ожидается:** «Активный сценарий: S3»; через 10–20 с в Prometheus `ml_model_f1_score{scenario="S3",intensity="50"}` = 0,5083; команда ожидания печатает `Prometheus — pending`, на `/alerts` `ModelF1Degradation` в состоянии Pending.
 - **Пояснить:** перезапуск сервисов не нужен, экспортёр перечитывает файл сценария при каждом опросе. Можно дополнительно показать S1 или S2: F1 выше порога, алерта нет.
 
 ### 10. Алерт и уведомление в Telegram (1–2 мин)
 
-- **Ожидание:** 40–60 с после переключения — Firing в Prometheus; ещё около 10 с — группа в Alertmanager и сообщение в Telegram.
+- **Ожидание:** 40–60 с после переключения — Firing в Prometheus; команда ожидания завершается строкой «Готово: ModelF1Degradation — firing», когда алерт активен и в Alertmanager; ещё около 10 с — сообщение в Telegram. Этап 11 начинается только после сообщения: до регистрации деградации сценарий S0 не включается.
 - **Ожидается:** `[FIRING] Сработал алерт: ModelF1Degradation`, «Текущее F1 = 0.5083, порог = 0.5300 (сценарий S3, интенсивность 50%)».
 - **Пояснить:** `for: 30s` отсекает кратковременные нарушения; группировка и повтор — в Alertmanager; токен и chat ID хранятся вне репозитория.
 
 ### 11. Возврат к S0 и восстановление (2 мин)
 
-- **Команда:** `make switch SCENARIO=S0`.
-- **Ожидается:** через 10–20 с F1 0,5524; алерт уходит из Prometheus; в течение 1–1,5 мин приходит `[RESOLVED] Алерт завершён: ModelF1Degradation`.
+- **Команды:** `make switch SCENARIO=S0`, затем `.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state inactive` и `.venv/bin/python -m src.monitoring_check ready --scenario S0`.
+- **Ожидается:** через 10–30 с алерт уходит из Prometheus и Alertmanager («Готово: ModelF1Degradation — inactive»), `ready` показывает F1 0.5524 сценария S0; в течение 1–1,5 мин после переключения приходит `[RESOLVED] Алерт завершён: ModelF1Degradation`.
 - **Пояснить:** RESOLVED означает, что условие перестало выполняться; восстановление подтверждает опубликованный F1 не ниже порога при отсутствии `ModelMetricsUnavailable`.
 
 ### Дополнительно: недоступность экспортёра (3 мин, по запросу)
 
 | Команда | Ожидание | Результат |
 |---|---|---|
-| `docker compose stop model-exporter` | 40–60 с | `up{job="model"} = 0`, `ModelMetricsUnavailable` в Firing, сообщение «Экспортёр недоступен…» |
-| `docker compose start model-exporter` | 1–1,5 мин | `up = 1`, F1 S0 снова собирается, `[RESOLVED] Алерт завершён: ModelMetricsUnavailable` |
+| `docker compose stop model-exporter`, затем `.venv/bin/python -m src.monitoring_check alert ModelMetricsUnavailable --state firing` | 40–60 с | `up{job="model"} = 0`, `ModelMetricsUnavailable` в Firing, сообщение «Экспортёр недоступен…» |
+| `docker compose start model-exporter`, затем `.venv/bin/python -m src.monitoring_check alert ModelMetricsUnavailable --state inactive` | 1–1,5 мин | `up = 1`, F1 S0 снова собирается, `[RESOLVED] Алерт завершён: ModelMetricsUnavailable` |
 
 ### Завершение
 
@@ -104,17 +104,18 @@
 | Подтверждение нарушения `for` | 30 с | `monitoring/rules/model_alerts.yml` |
 | `group_wait` / `group_interval` | 10 с / 1 мин | `monitoring/alertmanager.yml` |
 
-FIRING приходит примерно через 50–70 с после переключения, RESOLVED — в пределах 1–1,5 мин после возврата. Если сообщение не пришло за 3 минуты, проверьте `/alerts`, Alertmanager и `docker compose logs --since 10m alertmanager` (раздел «Недоступность метрик» в [incident_response.md](incident_response.md)).
+FIRING приходит примерно через 50–70 с после переключения, RESOLVED — в пределах 1–1,5 мин после возврата. Если сообщение не пришло за 3 минуты, проверьте `/alerts`, Alertmanager и `docker compose logs --since 10m alertmanager` (раздел «Недоступность метрик» в [incident_response.md](incident_response.md#недоступность-метрик-modelmetricsunavailable)).
 
 ## Проверка сценария
 
 | Этапы | Как проверено | Результат |
 |---|---|---|
-| Подготовка 1–4 | `make setup`, `make -j4 all`, `make test` в чистом клоне | Пройдено: коды 0, значения совпали с документами; `make test` на ревизии `8a71e8d` с результатами того же `make all` — 340 тестов, правила и конфигурация Alertmanager — SUCCESS |
+| Подготовка 1–4 | `make setup`, `make -j4 all`, `make test` в чистом клоне | Пройдено на ревизии `8a71e8d`: коды 0, значения совпали с документами; `make test` с результатами того же `make all` — 340 тестов, правила и конфигурация Alertmanager — SUCCESS. После изменения `make test` (проверка `prometheus.yml` с правилами, проверка без реквизитов Telegram) полный `make test` не выполнялся: pytest без результатов `make all` — 340 пройдено, 25 пропущено, в том числе тесты Makefile и настоящих `promtool`/`amtool` |
 | 1–7 | Документы, отчёты и изображения открыты по ссылкам; числа сверены с отчётами нового запуска | Пройдено |
 | 8 и переключение S0–S3 | Экспортёр запущен локально на результатах нового запуска, `switch` S0 → S1 → S2 → S3 → S3 70% → S0 | Пройдено: значения F1 совпали с таблицами этапов 8–11 |
-| Подготовка 6, этапы 9–11, недоступность экспортёра, завершение | Контейнерное испытание ревизии `8a71e8d` в адаптированной испытательной конфигурации: `make monitoring` (дважды), S0–S3, Firing и Resolved обоих алертов, остановка и запуск экспортёра, доставка в Telegram, `make stop` с сохранением томов | Пройдено, 30 проверок ([experiment_results.md](experiment_results.md#испытание-текущей-ревизии-с-makefile)); численные задержки в отчёте не зафиксированы |
-| Подготовка 8, просмотр в браузере | Веб-интерфейсы Prometheus и Alertmanager | Не проверено: в испытании текущей ревизии — BLOCKED; интерфейсы показаны на скриншотах испытания 02.12.2026 (ревизия `e8ce6ce`) в [`evidence/issue-6/`](evidence/issue-6/) |
+| Подготовка 7, этапы 9–11, недоступность экспортёра, завершение | Контейнерное испытание ревизии `8a71e8d` в адаптированной испытательной конфигурации: `make monitoring` (дважды), S0–S3, Firing и Resolved обоих алертов, остановка и запуск экспортёра, доставка в Telegram, `make stop` с сохранением томов | Пройдено на ревизии `8a71e8d`, 30 проверок ([experiment_results.md](experiment_results.md#испытание-ревизии-8a71e8d-с-makefile)); численные задержки в отчёте не зафиксированы |
+| Подготовка 7, этапы 9–11 с командами ожидания `src.monitoring_check` | Ожидание готовности (общий срок, тайм-аут запроса, цели, правила, приём F1 Prometheus), ожидание Firing и завершения алерта | Проверено тестами на имитации сервисов; с реальными Prometheus и Alertmanager не проверялось — требуется повтор контейнерного испытания |
+| Подготовка 8, просмотр в браузере | Веб-интерфейсы Prometheus и Alertmanager | Не проверено: в испытании ревизии `8a71e8d` — BLOCKED; интерфейсы показаны на скриншотах испытания 02.12.2026 (ревизия `e8ce6ce`) в [`evidence/issue-6/`](evidence/issue-6/) |
 
 Задержки в разделе «Время срабатывания» рассчитаны по конфигурации. В испытании 02.12.2026 `ModelF1Degradation` начался в 18:33:31 и завершился в 18:34:11 UTC, `ModelMetricsUnavailable` — в 18:35:21 и 18:35:51; время переключения сценариев в отчёте того испытания не зафиксировано, поэтому задержки после переключения им не измерены.
 

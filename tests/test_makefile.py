@@ -1,9 +1,12 @@
-"""Makefile: порядок этапов make all, остановка при ошибке, проверка датасета, мониторинг без обучения.
+"""Makefile: порядок этапов make all, остановка при ошибке, проверка датасета, мониторинг без
+обучения, ограниченное ожидание готовности, проверка конфигураций мониторинга.
 
 Вместо Python окружения подставляется исполняемый файл, который записывает вызванный модуль
 и завершается с ошибкой на модуле из FAIL_MODULE. Модули проекта при этом не запускаются.
-Готовность make monitoring проверяется в копии проекта во временном каталоге с подставными
-docker и curl: реальные сервисы, Docker и реквизиты Telegram не используются.
+make monitoring и make check-monitoring-config проверяются в копии проекта во временном
+каталоге с подставными python, docker, promtool и amtool: реальные сервисы, Docker и
+реквизиты Telegram не используются. Тесты с настоящими promtool и amtool выполняются,
+если они есть в PATH или .venv/bin.
 """
 
 import os
@@ -96,64 +99,168 @@ def test_stop_keeps_volumes():
     assert " -v" not in recipe.stdout and "--volumes" not in recipe.stdout
 
 
-METRICS = {
-    "ml_model_f1_threshold": "ml_model_f1_threshold 0.53",
-    "ml_model_f1_reference": "ml_model_f1_reference 0.5588",
-    "ml_model_f1_score": 'ml_model_f1_score{intensity="",scenario="S0"} 0.5524',
-}
 STARTED = "Мониторинг запущен"
+CONFIG_OK = ("  SUCCESS: 1 rule files found\n"
+             " SUCCESS: prometheus.yml is valid prometheus config file syntax\n\n"
+             "  SUCCESS: 2 rules found\n")
+# Вывод promtool check config, когда шаблон rule_files не нашёл файлов: код возврата 0.
+CONFIG_NO_RULES = " SUCCESS: prometheus.yml is valid prometheus config file syntax\n"
+TOOL_PATH = f"{config.PROJECT_ROOT / '.venv' / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+REAL_TOOLS = [shutil.which(tool, path=TOOL_PATH) for tool in ("promtool", "amtool")]
+real_tools = pytest.mark.skipif(not all(REAL_TOOLS),
+                                reason="promtool и amtool не найдены в PATH и .venv/bin")
+
+
+def copy_project(tmp_path):
+    """Копия Makefile и monitoring/: проверки не меняют права и файлы рабочего проекта."""
+    project = tmp_path / "project"
+    shutil.copytree(config.PROJECT_ROOT / "monitoring", project / "monitoring",
+                    ignore=shutil.ignore_patterns("active_scenario.json"))
+    shutil.copy(config.PROJECT_ROOT / "Makefile", project)
+    return project
+
+
+def fake_tool(path, body):
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def run_make(project, *args, bin_dir=None, env=None):
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}" if bin_dir else os.environ["PATH"]
+    return subprocess.run(["make", "-C", str(project), *args], capture_output=True, text=True,
+                          env={**os.environ, **(env or {}), "PATH": path}, timeout=120)
 
 
 @pytest.fixture
 def monitoring_project(tmp_path):
-    """Копия Makefile с входами make monitoring, подставными docker и curl и реквизитами-заглушками."""
-    project = tmp_path / "project"
+    """make monitoring с подставными Python и docker и реквизитами-заглушками."""
+    project = copy_project(tmp_path)
     for name in ("models/catboost_model.cbm", "models/model_metadata.json",
                  "reports/drift/scenarios.json", "reports/drift/degradation_experiment.json",
-                 "reports/quality/quality_experiment.json", "monitoring/prometheus.yml",
-                 "monitoring/alertmanager.yml", "monitoring/rules/model_alerts.yml",
-                 "monitoring/templates/telegram.tmpl", "monitoring/tests/model_alerts_test.yml"):
+                 "reports/quality/quality_experiment.json"):
         (project / name).parent.mkdir(parents=True, exist_ok=True)
         (project / name).touch()
     (project / "monitoring/active_scenario.json").write_text('{"scenario": "S0"}\n')
-    shutil.copy(config.PROJECT_ROOT / "Makefile", project)
     secrets = tmp_path / "secrets"
     secrets.mkdir()
     for name in ("telegram_bot_token", "telegram_chat_id"):
         (secrets / name).write_text("placeholder\n")
-    python = tmp_path / "python"
-    python.write_text("#!/bin/sh\nexit 0\n")
+    log = tmp_path / "calls.log"
+    python = fake_tool(tmp_path / "python", f'echo "python $*" >> "{log}"\nexit "${{READY_STATUS:-0}}"\n')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    metrics = tmp_path / "metrics.txt"
-    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
-    # Проверка готовности (-o /dev/null) молчит, запрос /metrics выводит подготовленный ответ.
-    (bin_dir / "curl").write_text('#!/bin/sh\ncase " $* " in *" -o "*) exit 0 ;; esac\n'
-                                  f'cat "{metrics}"\n')
-    for path in (python, bin_dir / "docker", bin_dir / "curl"):
-        path.chmod(0o755)
+    fake_tool(bin_dir / "docker", f'echo "docker $*" >> "{log}"\nexit 0\n')
 
-    def run(published):
-        metrics.write_text("".join(f"# TYPE {name} gauge\n{METRICS[name]}\n" for name in published))
-        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-        return subprocess.run(["make", "-C", str(project), "monitoring", f"PY={python}",
-                               f"ALERTMANAGER_SECRETS_DIR={secrets}", "WAIT_SECONDS=1"],
-                              capture_output=True, text=True, env=env, timeout=60)
+    def run(ready_status=0):
+        result = run_make(project, "monitoring", f"PY={python}", f"ALERTMANAGER_SECRETS_DIR={secrets}",
+                          "WAIT_SECONDS=7", "REQUEST_TIMEOUT=3", bin_dir=bin_dir,
+                          env={"READY_STATUS": str(ready_status)})
+        return result, log.read_text()
 
     return run
 
 
-def test_monitoring_ready_when_all_f1_metrics_published(monitoring_project):
-    result = monitoring_project(list(METRICS))
+def test_monitoring_waits_with_bounded_readiness_check(monitoring_project):
+    result, log = monitoring_project()
     assert result.returncode == 0, result.stderr
     assert STARTED in result.stdout
-    assert all(line in result.stdout for line in METRICS.values())
+    assert "docker compose up -d" in log
+    assert "python -m src.monitoring_check ready --timeout 7 --request-timeout 3" in log
 
 
-@pytest.mark.parametrize("missing", ["ml_model_f1_score", "ml_model_f1_reference"])
-def test_monitoring_not_ready_without_f1_metric(monitoring_project, missing):
-    """Опубликованный порог без фактического F1 не считается успешным запуском."""
-    result = monitoring_project([name for name in METRICS if name != missing])
+def test_monitoring_fails_when_not_ready(monitoring_project):
+    """Неготовность (срок истёк, нет F1, правил или цели) — ненулевой код и состояние сервисов."""
+    result, log = monitoring_project(ready_status=1)
     assert result.returncode != 0
     assert STARTED not in result.stdout
-    assert f"не опубликованы метрики: {missing}" in result.stderr
+    assert "мониторинг не готов" in result.stderr
+    assert "docker compose ps -a" in log
+
+
+@pytest.fixture
+def config_check(tmp_path):
+    """make check-monitoring-config с подставными promtool, amtool и docker.
+
+    docker записывает аргументы и каталог реквизитов, видимый Compose; promtool — правила,
+    подключённые во временной копии prometheus.yml. Для check config оба выводят CONFIG_OUTPUT.
+    """
+    project = copy_project(tmp_path)
+    log = tmp_path / "calls.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_tool(bin_dir / "docker", f'''d="$ALERTMANAGER_SECRETS_DIR"
+if [ -d "$d" ]; then n=$(ls -A "$d" | wc -l); else n=missing; fi
+echo "docker $* | secrets=$d files=$n" >> "{log}"
+case "$*" in *"check config"*) printf '%s' "$CONFIG_OUTPUT" ;; esac
+exit 0
+''')
+    promtool = fake_tool(tmp_path / "promtool", f'''if [ "$1 $2" = "check config" ]; then
+  echo "rule_files $(grep -A1 '^rule_files:' "$3" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$3")/rules")" >> "{log}"
+  printf '%s' "$CONFIG_OUTPUT"
+fi
+exit 0
+''')
+    amtool = fake_tool(tmp_path / "amtool", f'echo "amtool $*" >> "{log}"\nexit 0\n')
+    missing_secrets = tmp_path / "missing-secrets"
+
+    def run(output, local=True):
+        tools = ([f"PROMTOOL={promtool}", f"AMTOOL={amtool}"] if local
+                 else [f"PROMTOOL={tmp_path / 'absent' / 'promtool'}"])
+        result = run_make(project, "check-monitoring-config", *tools,
+                          f"ALERTMANAGER_SECRETS_DIR={missing_secrets}", bin_dir=bin_dir,
+                          env={"CONFIG_OUTPUT": output})
+        return result, log.read_text() if log.exists() else ""
+
+    return project, missing_secrets, run
+
+
+def test_config_check_does_not_need_telegram_secrets(config_check):
+    """Чистая машина без каталога реквизитов: amtool в Compose получает пустой временный каталог."""
+    _, missing_secrets, run = config_check
+    result, log = run(CONFIG_OK, local=False)
+    assert result.returncode == 0, result.stderr
+    amtool_runs = [line for line in log.splitlines() if "/bin/amtool" in line]
+    assert len(amtool_runs) == 1 and "files=0" in amtool_runs[0]
+    stub = amtool_runs[0].split("secrets=")[1].split()[0]
+    assert stub != str(missing_secrets)
+    assert not os.path.exists(stub), "временный каталог не удалён"
+    assert not missing_secrets.exists()
+
+
+def test_config_check_resolves_rules_of_checked_project(config_check):
+    project, _, run = config_check
+    result, log = run(CONFIG_OK)
+    assert result.returncode == 0, result.stderr
+    assert f"rule_files -rules/*.yml -> {(project / 'monitoring/rules').resolve()}" in log
+    assert "amtool check-config monitoring/alertmanager.yml" in log
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_config_check_fails_when_rules_not_loaded(config_check, local):
+    """Код 0 promtool check config без найденных правил не считается успехом."""
+    _, _, run = config_check
+    result, _ = run(CONFIG_NO_RULES, local=local)
+    assert result.returncode != 0
+    assert "prometheus.yml не подключил правила" in result.stderr
+
+
+@real_tools
+def test_real_config_check_loads_two_rules(tmp_path):
+    project = copy_project(tmp_path)
+    result = run_make(project, "check-monitoring-config", f"PROMTOOL={REAL_TOOLS[0]}",
+                      f"AMTOOL={REAL_TOOLS[1]}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SUCCESS: 1 rule files found" in result.stdout
+    assert "SUCCESS: 2 rules found" in result.stdout
+
+
+@real_tools
+def test_real_config_check_rejects_unknown_field(tmp_path):
+    project = copy_project(tmp_path)
+    with (project / "monitoring/prometheus.yml").open("a") as config_file:
+        config_file.write("\nunknown_field: true\n")
+    result = run_make(project, "check-monitoring-config", f"PROMTOOL={REAL_TOOLS[0]}",
+                      f"AMTOOL={REAL_TOOLS[1]}")
+    assert result.returncode != 0
+    assert "unknown_field" in result.stdout + result.stderr
