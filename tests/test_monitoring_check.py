@@ -55,9 +55,10 @@ def vector(*samples):
 
 
 def score_sample(scenario="S0", f1="0.5524", **labels):
+    """Ряд F1 в ответе Prometheus: метки с пустым значением (intensity у S0–S2) не хранятся."""
+    intensity = {"intensity": "50"} if scenario == "S3" else {}
     return {"metric": {"__name__": "ml_model_f1_score", "instance": "model-exporter:8000",
-                       "job": "model", "scenario": scenario,
-                       "intensity": "50" if scenario == "S3" else "", **labels},
+                       "job": "model", "scenario": scenario, **intensity, **labels},
             "value": [0, f1]}
 
 
@@ -563,8 +564,7 @@ def test_healthy_rejects_nan_f1(stack, capsys):
     (vector(score_sample(f1="+Inf")), "не является конечным числом"),
     (vector(score_sample(scenario="S9")), "неизвестный сценарий"),
     (vector(score_sample(extra="1")), "метки"),
-    (vector({"metric": {"__name__": "ml_model_f1_score", "job": "model", "scenario": "S0"},
-             "value": [0, "0.5524"]}), "метки"),
+    (vector(score_sample(scenario="S0", intensity="50")), "интенсивность '50' недопустима для сценария S0"),
 ])
 def test_ready_rejects_invalid_prometheus_score(stack, capsys, query_response, message):
     responses = stack_responses()
@@ -632,6 +632,41 @@ def test_real_exporter_exposition_is_accepted(stack, capsys):
 
 
 # --- Согласованность экспортёра и Prometheus --------------------------------------------------------
+
+@pytest.mark.parametrize("scenario, f1", [("S0", "0.5524"), ("S1", "0.5549"), ("S2", "0.6411")])
+@pytest.mark.parametrize("explicit", [False, True], ids=["absent", "empty"])
+def test_ready_accepts_prometheus_series_without_empty_intensity(stack, capsys, scenario, f1, explicit):
+    """S0–S2: Prometheus не хранит intensity="" — допустимы отсутствие метки и пустое значение."""
+    responses = stack_responses(scenario=scenario, f1=f1)
+    sample = score_sample(scenario, f1, **({"intensity": ""} if explicit else {}))
+    assert ("intensity" in sample["metric"]) == explicit
+    responses["/api/v1/query"] = lambda query: (200, vector(
+        sample if "ml_model_f1_score" in query else threshold_sample()))
+    code, _ = run("ready", stack(responses).url, "--scenario", scenario)
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert f"F1 = {float(f1):.4f} (сценарий {scenario}), порог = 0.5300" in out
+
+
+def test_healthy_s0_without_intensity_in_prometheus(stack, capsys):
+    fake = stack()
+    code, _ = run("ready", fake.url, "--scenario", "S0", "--healthy")
+    assert code == 0, capsys.readouterr().err
+    assert "Норма подтверждена" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("labels", [{}, {"intensity": ""}], ids=["absent", "empty"])
+def test_ready_rejects_s3_without_intensity_in_prometheus(stack, capsys, labels):
+    sample = score_sample("S3", "0.5083")
+    del sample["metric"]["intensity"]
+    sample["metric"].update(labels)
+    responses = stack_responses(scenario="S3", f1="0.5083")
+    responses["/api/v1/query"] = lambda query: (200, vector(
+        sample if "ml_model_f1_score" in query else threshold_sample()))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S3", timeout="0.5")
+    assert code == 1
+    assert "интенсивность '' недопустима для сценария S3" in capsys.readouterr().err
+
 
 def test_healthy_rejects_stale_prometheus_scenario(stack, capsys):
     """Экспортёр уже публикует S3, а Prometheus ещё хранит S0: норма S0 не подтверждается."""

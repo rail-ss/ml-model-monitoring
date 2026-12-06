@@ -387,6 +387,8 @@ def prometheus_f1(base, deadline):
         if len(result) != 1:
             raise CheckError(f"в Prometheus {len(result)} рядов {name}, ожидается один")
     (labels, f1), (threshold_labels, threshold_value) = score[0], threshold[0]
+    # Prometheus не хранит метки с пустым значением: intensity="" у S0–S2 в ответе отсутствует.
+    labels = {"intensity": "", **labels}
     scenario, intensity = scenario_labels(labels, f"Prometheus: {SCORE_METRIC}", TARGET_LABELS)
     extra = sorted(set(threshold_labels) - set(TARGET_LABELS))
     if extra:
