@@ -1,57 +1,90 @@
 """Проверка запущенного мониторинга: python -m src.monitoring_check.
 
 ready — ждёт готовности стека в пределах общего срока: Prometheus и Alertmanager
-отвечают на /-/ready, экспортёр публикует три метрики F1, Prometheus опрашивает цель
-model (health = up), загрузил оба правила алертов (health = ok) и сам принял ряды F1
-и порога. Выводит F1 активного сценария, порог и активные алерты. С --healthy
-дополнительно ждёт подтверждённой нормы: F1 не ниже порога и ни одного алерта
-проекта в Pending или Firing.
+отвечают на /-/ready, экспортёр публикует три корректные метрики F1, Prometheus опрашивает
+цель model (health = up) и загрузил оба правила алертов (health = ok). Затем одна попытка
+читает метрики экспортёра, ряды F1 и порога в Prometheus и его активные алерты; попытка
+засчитывается, только если Prometheus уже принял текущие значения экспортёра (сценарий,
+интенсивность, F1 и порог совпадают), иначе повторяется до срока. Выводимые F1, порог и
+алерты и решение о норме относятся к этой попытке; её запросы последовательны, поэтому
+согласованность проверяется, но атомарности наблюдений нет. С --healthy дополнительно
+требуется норма: F1 не ниже порога и ни одного алерта проекта в Pending или Firing.
 
 alert NAME --state firing|inactive — ждёт состояния алерта: firing — алерт в Firing
-в Prometheus и активен в Alertmanager (уведомление поставлено в очередь); inactive —
-алерта нет ни в Prometheus, ни среди активных алертов Alertmanager. Завершение алерта
-не означает восстановления (ModelF1Degradation завершается и при исчезновении F1),
-поэтому восстановление подтверждает ready --healthy. Недоступность API не считается
-ни Firing, ни завершением: ожидание продолжается до срока и завершается ошибкой.
+в Prometheus и активен в Alertmanager (уведомление не подавлено); inactive — алерта нет
+ни в Prometheus, ни в Alertmanager, в том числе подавленного (silence, inhibit) или ещё
+не обработанного. Завершение алерта не означает восстановления (ModelF1Degradation
+завершается и при исчезновении F1), поэтому восстановление подтверждает ready --healthy.
 
-Каждый запрос ограничен тайм-аутом (--request-timeout) целиком — соединение, заголовки
-и тело, включая медленную передачу, — и не выходит за общий срок (--timeout).
-Запросы идут напрямую, без прокси из переменных окружения. Модуль использует только
-стандартную библиотеку и не читает реквизиты Telegram.
+Ответы проверяются строго: недоступный API, отсутствующие поля, неизвестные состояния
+алертов, нечисловые, бесконечные и выходящие за [0, 1] F1 и порог, метки не по контракту
+экспортёра, лишние и повторяющиеся ряды считаются ошибкой, а не завершением алерта или
+нормой: ожидание продолжается до срока и завершается ошибкой.
+
+Каждый запрос ограничен целиком — соединение, заголовки и тело, включая медленную
+передачу, — тайм-аутом --request-timeout и остатком общего срока --timeout, который
+пересчитывается перед каждым запросом. После срока новые запросы не начинаются, а
+результат, полученный после срока, не засчитывается. Запросы идут напрямую, без прокси
+из переменных окружения. Модуль использует только стандартную библиотеку и не читает
+реквизиты Telegram.
 """
 
 import argparse
 import http.client
 import json
+import math
 import re
 import socket
 import sys
 import threading
 import time
 import urllib.parse
+from collections import namedtuple
 
 from src import config
 
 PROMETHEUS_URL = "http://127.0.0.1:9090"
 ALERTMANAGER_URL = "http://127.0.0.1:9093"
 EXPORTER_URL = f"http://127.0.0.1:{config.EXPORTER_PORT}"
-# Имена метрик экспортёра (src.metrics_exporter) и правил monitoring/rules/model_alerts.yml.
+# Имена и метки метрик экспортёра (src.metrics_exporter) и правил monitoring/rules/model_alerts.yml.
 F1_METRICS = ("ml_model_f1_score", "ml_model_f1_reference", "ml_model_f1_threshold")
+SCORE_METRIC, REFERENCE_METRIC, THRESHOLD_METRIC = F1_METRICS
+SCORE_LABELS = ("scenario", "intensity")
+# Метки, которые Prometheus добавляет к рядам цели.
+TARGET_LABELS = ("__name__", "job", "instance")
 EXPECTED_ALERTS = ("ModelF1Degradation", "ModelMetricsUnavailable")
+# Состояния активных алертов в /api/v1/alerts Prometheus и /api/v2/alerts Alertmanager.
+PROMETHEUS_STATES = ("pending", "firing")
+ALERTMANAGER_STATES = ("active", "suppressed", "unprocessed")
 MODEL_JOB = "model"
 READY_TIMEOUT = 120.0
 ALERT_TIMEOUT = 180.0
 REQUEST_TIMEOUT = 5.0
 POLL_SECONDS = 2.0
+# Ожидание завершения рабочего потока после закрытия его соединения.
+ABORT_JOIN_SECONDS = 0.1
 MAX_BODY_BYTES = 4 * 1024 * 1024
+# Значение экспортёра и Prometheus передаётся текстом без потери точности; допуск — на округление.
+VALUE_TOLERANCE = 1e-9
+NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+METRIC_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
+SAMPLE = re.compile(r"(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(?P<labels>[^{}]*)\})?"
+                    r"[ \t]+(?P<value>\S+)(?:[ \t]+-?\d+)?[ \t]*")
+LABEL = re.compile(r'[ \t]*([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\\n]|\\.)*)"[ \t]*(,|$)')
+
+F1State = namedtuple("F1State", "scenario intensity f1 threshold")
 
 
 class CheckError(RuntimeError):
     """Проверка пока не пройдена; текст — причина для пользователя."""
 
 
+class DeadlineExpired(CheckError):
+    """Общий срок исчерпан до начала очередного запроса."""
+
+
 class Deadline:
-    """Общий срок ожидания; тайм-аут запроса не выходит за его пределы."""
+    """Общий срок ожидания; тайм-аут каждого запроса не выходит за его пределы."""
 
     def __init__(self, seconds, request_timeout=REQUEST_TIMEOUT):
         self.seconds = seconds
@@ -69,7 +102,11 @@ class Deadline:
         return self.remaining() <= 0
 
     def request(self):
-        return max(0.05, min(self.request_timeout, self.remaining()))
+        """Тайм-аут очередного запроса по остатку срока; после срока запрос не начинается."""
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise DeadlineExpired("общий срок исчерпан, новый запрос не начат")
+        return min(self.request_timeout, remaining)
 
 
 def _abort(connection):
@@ -88,7 +125,9 @@ def http_get(url, timeout):
 
     Тайм-аут сокета действует на каждую операцию чтения отдельно, и ответ, передаваемый
     по байту, продлевал бы запрос без ограничения. Поэтому запрос выполняется в рабочем
-    потоке, а по истечении timeout соединение закрывается.
+    потоке, а по истечении timeout соединение закрывается. Поток, ещё устанавливающий
+    соединение, видит отметку прерывания и не отправляет запрос; установка соединения
+    ограничена тайм-аутом сокета, поэтому рабочие потоки не накапливаются.
     """
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
@@ -96,9 +135,16 @@ def http_get(url, timeout):
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     connection = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
     outcome = {}
+    lock = threading.Lock()
+    aborted = False
 
     def run():
         try:
+            connection.connect()
+            with lock:
+                if aborted:
+                    connection.close()
+                    return
             connection.request("GET", target)
             response = connection.getresponse()
             outcome["response"] = response.status, response.read(MAX_BODY_BYTES + 1)
@@ -109,8 +155,10 @@ def http_get(url, timeout):
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
-        _abort(connection)
-        worker.join(1.0)
+        with lock:
+            aborted = True
+            _abort(connection)
+        worker.join(ABORT_JOIN_SECONDS)
         raise CheckError(f"{url}: ответ не получен за {timeout:.1f} с")
     connection.close()
     error = outcome.get("error")
@@ -128,9 +176,14 @@ def http_get(url, timeout):
     return body.decode("utf-8", errors="replace")
 
 
-def _json(url, timeout):
+def get(url, deadline):
+    """Запрос с тайм-аутом, пересчитанным по остатку общего срока непосредственно перед ним."""
+    return http_get(url, deadline.request())
+
+
+def _json(url, deadline):
     try:
-        return json.loads(http_get(url, timeout))
+        return json.loads(get(url, deadline))
     except json.JSONDecodeError:
         raise CheckError(f"{url}: ответ не JSON") from None
 
@@ -142,21 +195,32 @@ def _dicts(value, url, what):
     return value
 
 
-def api_data(url, timeout, key):
-    """Список data[key] ответа API Prometheus со status = success."""
-    payload = _json(url, timeout)
+def api_data(url, deadline):
+    """Объект data ответа API Prometheus со status = success."""
+    payload = _json(url, deadline)
     if not isinstance(payload, dict) or payload.get("status") != "success":
         status = payload.get("status") if isinstance(payload, dict) else "?"
         raise CheckError(f"{url}: status = {status}")
     data = payload.get("data")
     if not isinstance(data, dict):
         raise CheckError(f"{url}: неожиданный формат ответа (data)")
-    return _dicts(data.get(key, []), url, key)
+    return data
 
 
-def _labels(item):
-    labels = item.get("labels")
-    return labels if isinstance(labels, dict) else {}
+def _field(data, key, url):
+    """Обязательный список объектов data[key]; отсутствие поля — ошибка ответа."""
+    if key not in data:
+        raise CheckError(f"{url}: в ответе нет поля {key}")
+    return _dicts(data[key], url, key)
+
+
+def _labels(item, url, field="labels"):
+    """Метки объекта ответа: словарь строк; иной формат — ошибка ответа."""
+    labels = item.get(field)
+    if not isinstance(labels, dict) or not all(isinstance(key, str) and isinstance(value, str)
+                                               for key, value in labels.items()):
+        raise CheckError(f"{url}: неожиданный формат ответа ({field})")
+    return labels
 
 
 def _url(base, path, **query):
@@ -164,29 +228,112 @@ def _url(base, path, **query):
     return f"{url}?{urllib.parse.urlencode(query)}" if query else url
 
 
-# --- Проверки готовности ----------------------------------------------------------------------
+def _unit(text, what):
+    """F1 или порог: конечное число из [0, 1] в текстовой записи Prometheus."""
+    if not isinstance(text, str) or not NUMBER.fullmatch(text):
+        raise CheckError(f"{what}: значение {text!r} не является конечным числом")
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise CheckError(f"{what}: значение {text} вне диапазона [0, 1]")
+    return value
 
-def check_ready_endpoint(base, name, timeout):
-    http_get(_url(base, "/-/ready"), timeout)
+
+def scenario_labels(labels, what, extra=()):
+    """Метки scenario и intensity по контракту экспортёра: (сценарий, интенсивность).
+
+    Интенсивность задана только у S3 и равна одному из уровней config.QUALITY_S3_INTENSITIES,
+    у S0–S2 она пустая; extra — служебные метки, которые добавляет Prometheus.
+    """
+    unexpected = sorted(set(labels) - set(SCORE_LABELS) - set(extra))
+    if unexpected or any(name not in labels for name in SCORE_LABELS):
+        raise CheckError(f"{what}: метки {sorted(labels)}, ожидаются {', '.join(SCORE_LABELS)}")
+    scenario, intensity = labels["scenario"], labels["intensity"]
+    if scenario not in config.EXPORTER_SCENARIOS:
+        raise CheckError(f"{what}: неизвестный сценарий {scenario!r}")
+    allowed = ({str(level) for level in config.QUALITY_S3_INTENSITIES} if scenario == "S3"
+               else {""})
+    if intensity not in allowed:
+        raise CheckError(f"{what}: интенсивность {intensity!r} недопустима для сценария {scenario}")
+    return scenario, intensity
+
+
+# --- Экспортёр --------------------------------------------------------------------------------
+
+def _sample_labels(text, what):
+    labels, position = {}, 0
+    while position < len(text):
+        match = LABEL.match(text, position)
+        if not match or match.end() == position:
+            raise CheckError(f"{what}: некорректные метки {{{text}}}")
+        if match[1] in labels:
+            raise CheckError(f"{what}: метка {match[1]} повторяется")
+        labels[match[1]] = match[2]
+        position = match.end()
+        if not match[3] and position < len(text):
+            raise CheckError(f"{what}: некорректные метки {{{text}}}")
+    return labels
+
+
+def parse_exposition(text, url):
+    """Образцы трёх метрик F1 из текстового формата Prometheus: {имя: [(метки, число, строка)]}.
+
+    Строка метрики F1, которую не удаётся разобрать, — ошибка, а не пропуск.
+    """
+    samples = {name: [] for name in F1_METRICS}
+    for line in text.splitlines():
+        name = METRIC_NAME.match(line)
+        if line.startswith("#") or not name or name.group() not in samples:
+            continue
+        match = SAMPLE.fullmatch(line)
+        what = f"экспортёр {url}: {name.group()}"
+        if not match or match["name"] != name.group():
+            raise CheckError(f"{what}: некорректная строка {line[:120]!r}")
+        labels = _sample_labels(match["labels"] or "", what)
+        samples[name.group()].append((labels, _unit(match["value"], what), line))
+    return samples
+
+
+def exporter_metrics(base, deadline):
+    """Значения экспортёра: F1State и строки трёх метрик для вывода.
+
+    Порог публикуется всегда, F1 — только при успешном расчёте. Каждая метрика — ровно один
+    ряд; у F1 метки scenario и intensity по контракту, у эталонного F1 и порога меток нет.
+    """
+    url = _url(base, "/metrics")
+    samples = parse_exposition(get(url, deadline), url)
+    missing = [name for name, found in samples.items() if not found]
+    if missing:
+        raise CheckError(f"экспортёр {url} отвечает, но не опубликованы метрики: "
+                         f"{', '.join(missing)}; причина — в журнале model-exporter")
+    repeated = [name for name, found in samples.items() if len(found) > 1]
+    if repeated:
+        raise CheckError(f"экспортёр {url}: несколько рядов {', '.join(repeated)}, ожидается один")
+    for name in (REFERENCE_METRIC, THRESHOLD_METRIC):
+        if samples[name][0][0]:
+            raise CheckError(f"экспортёр {url}: у {name} не ожидаются метки "
+                             f"{sorted(samples[name][0][0])}")
+    labels, f1, _ = samples[SCORE_METRIC][0]
+    scenario, intensity = scenario_labels(labels, f"экспортёр {url}: {SCORE_METRIC}")
+    state = F1State(scenario, intensity, f1, samples[THRESHOLD_METRIC][0][1])
+    return state, [found[0][2] for found in samples.values()]
+
+
+# --- Prometheus и Alertmanager ----------------------------------------------------------------
+
+def check_ready_endpoint(base, name, deadline):
+    get(_url(base, "/-/ready"), deadline)
     return f"{name} {base}/-/ready — готов"
 
 
-def check_exporter(base, timeout):
-    """Строки трёх метрик F1 из /metrics экспортёра; порог публикуется всегда, F1 — нет."""
-    text = http_get(_url(base, "/metrics"), timeout)
-    lines = [line for line in text.splitlines() if line.startswith("ml_model_f1_")]
-    missing = [name for name in F1_METRICS
-               if not any(re.match(rf"{name}[{{ ]", line) for line in lines)]
-    if missing:
-        raise CheckError(f"экспортёр {base}/metrics отвечает, но не опубликованы метрики: "
-                         f"{', '.join(missing)}; причина — в журнале model-exporter")
-    return lines
+def check_exporter(base, deadline):
+    exporter_metrics(base, deadline)
+    return f"Экспортёр {base}/metrics: опубликованы {', '.join(F1_METRICS)}"
 
 
-def check_targets(base, timeout):
-    targets = [t for t in api_data(_url(base, "/api/v1/targets", state="active"), timeout,
-                                   "activeTargets")
-               if _labels(t).get("job") == MODEL_JOB]
+def check_targets(base, deadline):
+    url = _url(base, "/api/v1/targets", state="active")
+    targets = [t for t in _field(api_data(url, deadline), "activeTargets", url)
+               if _labels(t, url).get("job") == MODEL_JOB]
     if not targets:
         raise CheckError(f"в Prometheus нет цели job=\"{MODEL_JOB}\"")
     down = [t for t in targets if t.get("health") != "up"]
@@ -197,10 +344,10 @@ def check_targets(base, timeout):
     return f"Prometheus: цель job=\"{MODEL_JOB}\" — up"
 
 
-def check_rules(base, timeout):
+def check_rules(base, deadline):
     url = _url(base, "/api/v1/rules", type="alert")
-    rules = {rule.get("name"): rule for group in api_data(url, timeout, "groups")
-             for rule in _dicts(group.get("rules", []), url, "rules")}
+    rules = {rule.get("name"): rule for group in _field(api_data(url, deadline), "groups", url)
+             for rule in _field(group, "rules", url)}
     missing = [name for name in EXPECTED_ALERTS if name not in rules]
     if missing:
         raise CheckError(f"Prometheus не загрузил правила: {', '.join(missing)}")
@@ -211,151 +358,217 @@ def check_rules(base, timeout):
     return f"Prometheus: правила {', '.join(EXPECTED_ALERTS)} загружены, health = ok"
 
 
-def query(base, expr, timeout):
-    """Мгновенные значения запроса: [(метки, число)]."""
-    url = _url(base, "/api/v1/query", query=expr)
+def query(base, metric, deadline):
+    """Мгновенные значения ряда metric цели model: [(метки, число из [0, 1])]."""
+    url = _url(base, "/api/v1/query", query=f'{metric}{{job="{MODEL_JOB}"}}')
+    data = api_data(url, deadline)
+    if data.get("resultType") != "vector":
+        raise CheckError(f"{url}: resultType = {data.get('resultType')}, ожидается vector")
     samples = []
-    for item in api_data(url, timeout, "result"):
-        try:
-            samples.append((item.get("metric") or {}, float(item["value"][1])))
-        except (KeyError, IndexError, TypeError, ValueError):
-            raise CheckError(f"{url}: неожиданный формат значения") from None
+    for item in _field(data, "result", url):
+        labels, value = _labels(item, url, "metric"), item.get("value")
+        if not isinstance(value, list) or len(value) != 2:
+            raise CheckError(f"{url}: неожиданный формат значения")
+        if labels.get("job") != MODEL_JOB or labels.get("__name__", metric) != metric:
+            raise CheckError(f"{url}: ряд {labels} не относится к {metric} цели {MODEL_JOB}")
+        samples.append((labels, _unit(value[1], f"Prometheus: {metric}")))
     return samples
 
 
-def f1_samples(base, timeout, scenario=None):
-    """Ряд F1 (с нужным сценарием) и порог, принятые самим Prometheus."""
-    score = query(base, f'{F1_METRICS[0]}{{job="{MODEL_JOB}"}}', timeout)
-    threshold = query(base, f'{F1_METRICS[2]}{{job="{MODEL_JOB}"}}', timeout)
-    if not score or not threshold:
-        absent = [name for name, result in ((F1_METRICS[0], score), (F1_METRICS[2], threshold))
-                  if not result]
+def prometheus_f1(base, deadline):
+    """Ряд F1 и порог, принятые самим Prometheus: ровно по одному ряду, метки по контракту."""
+    score = query(base, SCORE_METRIC, deadline)
+    threshold = query(base, THRESHOLD_METRIC, deadline)
+    absent = [name for name, result in ((SCORE_METRIC, score), (THRESHOLD_METRIC, threshold))
+              if not result]
+    if absent:
         raise CheckError(f"Prometheus ещё не принял ряды: {', '.join(absent)}")
-    if scenario:
-        matching = [sample for sample in score if sample[0].get("scenario") == scenario]
-        if not matching:
-            seen = ", ".join(sorted({str(labels.get("scenario")) for labels, _ in score}))
-            raise CheckError(f"в Prometheus F1 сценария {seen}, ожидается {scenario}")
-        score = matching
-    if len(score) != 1:
-        raise CheckError(f"в Prometheus {len(score)} рядов {F1_METRICS[0]}, ожидается один")
-    return score[0], threshold[0][1]
+    for name, result in ((SCORE_METRIC, score), (THRESHOLD_METRIC, threshold)):
+        if len(result) != 1:
+            raise CheckError(f"в Prometheus {len(result)} рядов {name}, ожидается один")
+    (labels, f1), (threshold_labels, threshold_value) = score[0], threshold[0]
+    scenario, intensity = scenario_labels(labels, f"Prometheus: {SCORE_METRIC}", TARGET_LABELS)
+    extra = sorted(set(threshold_labels) - set(TARGET_LABELS))
+    if extra:
+        raise CheckError(f"Prometheus: у {THRESHOLD_METRIC} лишние метки {extra}")
+    return F1State(scenario, intensity, f1, threshold_value)
 
 
-def describe_f1(sample, threshold):
-    labels, value = sample
-    intensity = f", интенсивность {labels['intensity']}%" if labels.get("intensity") else ""
-    return (f"Prometheus: F1 = {value:.4f} (сценарий {labels.get('scenario')}{intensity}), "
-            f"порог = {threshold:.4f}")
+def _scenario_matches(labels, scenario, url):
+    """Фильтр по сценарию: у алерта ModelF1Degradation метка scenario обязательна."""
+    if scenario is None:
+        return True
+    if labels.get("alertname") == EXPECTED_ALERTS[0] \
+            and labels.get("scenario") not in config.EXPORTER_SCENARIOS:
+        raise CheckError(f"{url}: у алерта {labels.get('alertname')} нет корректной метки scenario")
+    return labels.get("scenario") == scenario
 
 
-def check_series(base, timeout, scenario=None):
-    return describe_f1(*f1_samples(base, timeout, scenario))
-
-
-def prometheus_alerts(base, timeout):
-    return api_data(_url(base, "/api/v1/alerts"), timeout, "alerts")
+def prometheus_alerts(base, deadline):
+    """Активные алерты Prometheus: [(метки, pending|firing)]; иное состояние — ошибка."""
+    url = _url(base, "/api/v1/alerts")
+    alerts = []
+    for item in _field(api_data(url, deadline), "alerts", url):
+        labels, state = _labels(item, url), item.get("state")
+        if not isinstance(labels.get("alertname"), str):
+            raise CheckError(f"{url}: у алерта нет метки alertname")
+        if state not in PROMETHEUS_STATES:
+            raise CheckError(f"{url}: неизвестное состояние алерта {labels['alertname']}: {state!r}")
+        alerts.append((labels, state))
+    return alerts
 
 
 def project_alerts(alerts):
     """Алерты проекта в Pending или Firing: «имя (состояние)»."""
-    return [f"{_labels(a).get('alertname')} ({a.get('state')})" for a in alerts
-            if _labels(a).get("alertname") in EXPECTED_ALERTS]
+    return [f"{labels['alertname']} ({state})" for labels, state in alerts
+            if labels["alertname"] in EXPECTED_ALERTS]
 
 
-def check_healthy(base, timeout, scenario=None):
-    """Подтверждённая норма: F1 не ниже порога и ни одного алерта проекта."""
-    sample, threshold = f1_samples(base, timeout, scenario)
-    if sample[1] < threshold:
-        raise CheckError(f"F1 = {sample[1]:.4f} ниже порога {threshold:.4f}")
-    active = project_alerts(prometheus_alerts(base, timeout))
-    if active:
-        raise CheckError(f"активны алерты: {', '.join(active)}")
-    return f"Норма подтверждена: F1 = {sample[1]:.4f} не ниже порога {threshold:.4f}, алертов нет"
+def alertmanager_states(base, name, deadline, scenario=None):
+    """Состояния незавершённых алертов Alertmanager с данным именем.
+
+    Запрашиваются все незавершённые алерты: active — уведомление отправляется, suppressed —
+    подавлено silence или inhibit, unprocessed — ещё не обработан. Иное состояние или
+    алерт без status — ошибка ответа, а не отсутствие алерта.
+    """
+    url = _url(base, "/api/v2/alerts", active="true", silenced="true", inhibited="true",
+               unprocessed="true")
+    states = []
+    for item in _dicts(_json(url, deadline), url, "alerts"):
+        labels, status = _labels(item, url), item.get("status")
+        state = status.get("state") if isinstance(status, dict) else None
+        if not isinstance(labels.get("alertname"), str) or state not in ALERTMANAGER_STATES:
+            raise CheckError(f"{url}: неожиданный формат алерта {labels.get('alertname')} "
+                             f"(status.state = {state!r})")
+        if labels["alertname"] == name and _scenario_matches(labels, scenario, url):
+            states.append(state)
+    return states
 
 
-def alertmanager_active(base, name, timeout, scenario=None):
-    """Активные (не завершённые и не подавленные) алерты Alertmanager с данным именем."""
-    url = _url(base, "/api/v2/alerts", active="true", silenced="false", inhibited="false")
-    alerts = _dicts(_json(url, timeout), url, "alerts")
-    return [a for a in alerts if _labels(a).get("alertname") == name
-            and (scenario is None or _labels(a).get("scenario") == scenario)
-            and isinstance(a.get("status"), dict) and a["status"].get("state") == "active"]
-
+# --- Ожидание ---------------------------------------------------------------------------------
 
 def wait(deadline, step, describe):
-    """Повторяет step до успеха или истечения срока; при истечении — последняя причина."""
+    """Повторяет step до успеха или истечения срока; при истечении — последняя причина.
+
+    Результат, полученный уже после срока, не засчитывается.
+    """
+    reason = None
     while True:
         try:
-            return step(deadline)
+            result = step(deadline)
+        except DeadlineExpired as error:
+            reason = reason or str(error)
         except CheckError as error:
             reason = str(error)
+        else:
+            if not deadline.expired():
+                return result
+            reason = "результат получен после истечения общего срока"
         if deadline.expired():
             raise CheckError(f"проверка «{describe}» не пройдена за {deadline.seconds:g} с: {reason}")
         time.sleep(min(POLL_SECONDS, deadline.remaining()))
 
 
+def describe_f1(state):
+    intensity = f", интенсивность {state.intensity}%" if state.intensity else ""
+    return (f"Prometheus: F1 = {state.f1:.4f} (сценарий {state.scenario}{intensity}), "
+            f"порог = {state.threshold:.4f}")
+
+
+def observe(args, deadline):
+    """Одна попытка наблюдения: экспортёр, затем F1, порог и алерты Prometheus.
+
+    Засчитывается, только если Prometheus уже принял текущие значения экспортёра; вывод и
+    решение о норме строятся по этому набору, без последующих запросов.
+    """
+    exported, lines = exporter_metrics(args.exporter_url, deadline)
+    if args.scenario and exported.scenario != args.scenario:
+        raise CheckError(f"экспортёр публикует F1 сценария {exported.scenario}, "
+                         f"ожидается {args.scenario}")
+    scraped = prometheus_f1(args.prometheus_url, deadline)
+    differences = [f"{what} {mine} в Prometheus, {theirs} у экспортёра"
+                   for what, mine, theirs in (("сценарий", scraped.scenario, exported.scenario),
+                                              ("интенсивность", scraped.intensity or "—",
+                                               exported.intensity or "—"))
+                   if mine != theirs]
+    differences += [f"{what} = {mine:.6g} в Prometheus, {theirs:.6g} у экспортёра"
+                    for what, mine, theirs in (("F1", scraped.f1, exported.f1),
+                                               ("порог", scraped.threshold, exported.threshold))
+                    if not math.isclose(mine, theirs, rel_tol=0, abs_tol=VALUE_TOLERANCE)]
+    if differences:
+        raise CheckError(f"Prometheus ещё не принял текущие значения экспортёра: "
+                         f"{'; '.join(differences)}")
+    active = project_alerts(prometheus_alerts(args.prometheus_url, deadline))
+    lines = [f"Экспортёр: {line}" for line in lines] + [
+        describe_f1(scraped), f"Активные алерты Prometheus: {', '.join(active) or 'нет'}"]
+    if args.healthy:
+        if scraped.f1 < scraped.threshold:
+            raise CheckError(f"F1 = {scraped.f1:.4f} ниже порога {scraped.threshold:.4f}")
+        if active:
+            raise CheckError(f"активны алерты: {', '.join(active)}")
+        lines.append(f"Норма подтверждена: F1 = {scraped.f1:.4f} не ниже порога "
+                     f"{scraped.threshold:.4f}, алертов нет")
+    return lines
+
+
 def ready(args):
     deadline = Deadline(args.timeout, args.request_timeout)
+    final = ("F1 не ниже порога, алертов нет, Prometheus согласован с экспортёром" if args.healthy
+             else "Prometheus принял текущие значения экспортёра")
     steps = [
-        ("Prometheus готов", lambda d: check_ready_endpoint(args.prometheus_url, "Prometheus", d.request())),
+        ("Prometheus готов", lambda d: check_ready_endpoint(args.prometheus_url, "Prometheus", d)),
         ("Alertmanager готов",
-         lambda d: check_ready_endpoint(args.alertmanager_url, "Alertmanager", d.request())),
-        ("экспортёр публикует F1", lambda d: check_exporter(args.exporter_url, d.request())),
-        ("цель model опрашивается", lambda d: check_targets(args.prometheus_url, d.request())),
-        ("правила алертов загружены", lambda d: check_rules(args.prometheus_url, d.request())),
-        ("Prometheus принял F1",
-         lambda d: check_series(args.prometheus_url, d.request(), args.scenario)),
+         lambda d: check_ready_endpoint(args.alertmanager_url, "Alertmanager", d)),
+        ("экспортёр публикует F1", lambda d: check_exporter(args.exporter_url, d)),
+        ("цель model опрашивается", lambda d: check_targets(args.prometheus_url, d)),
+        ("правила алертов загружены", lambda d: check_rules(args.prometheus_url, d)),
+        (final, lambda d: observe(args, d)),
     ]
-    if args.healthy:
-        steps.append(("F1 не ниже порога, алертов нет",
-                      lambda d: check_healthy(args.prometheus_url, d.request(), args.scenario)))
-    print(f"==> Ожидание готовности мониторинга (до {args.timeout:.0f} с, "
-          f"запрос — до {args.request_timeout:.0f} с)")
+    print(f"==> Ожидание готовности мониторинга (до {args.timeout:g} с, "
+          f"запрос — до {args.request_timeout:g} с)")
     for describe, step in steps:
         result = wait(deadline, step, describe)
         for line in result if isinstance(result, list) else [result]:
             print(f"  {line}")
-    # Сведения для пользователя: активный алерт не мешает готовности (например, при S3).
-    try:
-        alerts = prometheus_alerts(args.prometheus_url, args.request_timeout)
-    except CheckError as error:
-        print(f"  Активные алерты Prometheus не получены: {error}")
-        return
-    print(f"  Активные алерты Prometheus: {', '.join(project_alerts(alerts)) or 'нет'}")
 
 
 def alert_state(args, deadline):
-    alerts = [a for a in prometheus_alerts(args.prometheus_url, deadline.request())
-              if _labels(a).get("alertname") == args.name
-              and (args.scenario is None or _labels(a).get("scenario") == args.scenario)]
-    state = "firing" if any(a.get("state") == "firing" for a in alerts) else (
-        "pending" if alerts else "inactive")
-    in_alertmanager = bool(alertmanager_active(args.alertmanager_url, args.name,
-                                               deadline.request(), args.scenario))
-    return state, in_alertmanager
+    """Состояние алерта в Prometheus (firing, pending, inactive) и его состояния в Alertmanager."""
+    url = _url(args.prometheus_url, "/api/v1/alerts")
+    states = [state for labels, state in prometheus_alerts(args.prometheus_url, deadline)
+              if labels["alertname"] == args.name
+              and _scenario_matches(labels, args.scenario, url)]
+    state = "firing" if "firing" in states else ("pending" if states else "inactive")
+    return state, alertmanager_states(args.alertmanager_url, args.name, deadline, args.scenario)
+
+
+def describe_alertmanager(states):
+    if "active" in states:
+        return "активен"
+    if "suppressed" in states:
+        return "подавлен (silence или inhibit), уведомление не отправляется"
+    if "unprocessed" in states:
+        return "получен, ещё не обработан"
+    return "нет алерта"
 
 
 def alert(args):
     deadline = Deadline(args.timeout, args.request_timeout)
     scenario = f", сценарий {args.scenario}" if args.scenario else ""
-    print(f"==> Ожидание {args.name}{scenario}: {args.state} (до {args.timeout:.0f} с)")
+    print(f"==> Ожидание {args.name}{scenario}: {args.state} (до {args.timeout:g} с)")
     seen = None
 
     def step(d):
         nonlocal seen
         state, in_alertmanager = alert_state(args, d)
-        current = (state, in_alertmanager)
+        current = f"Prometheus — {state}, Alertmanager — {describe_alertmanager(in_alertmanager)}"
         if current != seen:
-            where = "активен в Alertmanager" if in_alertmanager else "нет в Alertmanager"
-            print(f"  {d.elapsed():4.0f} с: Prometheus — {state}, {where}")
+            print(f"  {d.elapsed():4.0f} с: {current}")
             seen = current
-        if args.state == "firing" and not (state == "firing" and in_alertmanager):
-            raise CheckError(f"Prometheus — {state}, Alertmanager — "
-                             f"{'активен' if in_alertmanager else 'нет алерта'}")
+        if args.state == "firing" and not (state == "firing" and "active" in in_alertmanager):
+            raise CheckError(current)
         if args.state == "inactive" and (state != "inactive" or in_alertmanager):
-            raise CheckError(f"Prometheus — {state}, Alertmanager — "
-                             f"{'активен' if in_alertmanager else 'нет алерта'}")
+            raise CheckError(current)
 
     wait(deadline, step, f"{args.name}: {args.state}")
     print(f"Готово: {args.name} — {args.state} через {deadline.elapsed():.0f} с.")
@@ -363,8 +576,8 @@ def alert(args):
 
 def _positive(value):
     number = float(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("значение должно быть больше 0")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("значение должно быть конечным числом больше 0")
     return number
 
 
@@ -376,7 +589,7 @@ def main(argv=None):
     ready_parser.add_argument("--timeout", type=_positive, default=READY_TIMEOUT,
                               help="общий срок ожидания, с")
     ready_parser.add_argument("--scenario", choices=config.EXPORTER_SCENARIOS,
-                              help="дождаться F1 этого сценария в Prometheus")
+                              help="дождаться F1 этого сценария у экспортёра и в Prometheus")
     ready_parser.add_argument("--healthy", action="store_true",
                               help="дождаться F1 не ниже порога и отсутствия алертов проекта")
     alert_parser = commands.add_parser("alert", help="дождаться состояния алерта")

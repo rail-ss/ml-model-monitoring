@@ -10,6 +10,7 @@ make monitoring и make check-monitoring-config проверяются в коп
 """
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -186,6 +187,7 @@ def config_check(tmp_path):
 
     docker записывает аргументы и каталог реквизитов, видимый Compose; promtool — правила,
     подключённые во временной копии prometheus.yml. Для check config оба выводят CONFIG_OUTPUT.
+    promtool и amtool записывают и временный каталог (tmp=), в котором проверяют копию.
     """
     project = copy_project(tmp_path)
     log = tmp_path / "calls.log"
@@ -198,14 +200,16 @@ case "$*" in *"check config"*) printf '%s' "$CONFIG_OUTPUT" ;; esac
 exit 0
 ''')
     promtool = fake_tool(tmp_path / "promtool", f'''if [ "$1 $2" = "check config" ]; then
-  echo "rule_files $(grep -A1 '^rule_files:' "$3" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$3")/rules")" >> "{log}"
+  echo "rule_files $(grep -A1 '^rule_files:' "$3" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$3")/rules") tmp=$(dirname "$3")" >> "{log}"
   printf '%s' "$CONFIG_OUTPUT"
 fi
 exit 0
 ''')
-    # amtool: для check-config записывает шаблоны, подключённые во временной копии alertmanager.yml.
+    # amtool: для check-config записывает шаблоны, подключённые во временной копии alertmanager.yml;
+    # при AMTOOL_STATUS ≠ 0 выводит диагностику, как настоящий amtool при ошибке конфигурации.
     amtool = fake_tool(tmp_path / "amtool", f'''if [ "$1" = "check-config" ]; then
-  echo "templates $(grep -A1 '^templates:' "$2" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$2")/templates")" >> "{log}"
+  echo "templates $(grep -A1 '^templates:' "$2" | tail -1 | tr -d ' ') -> $(readlink "$(dirname "$2")/templates") tmp=$(dirname "$2")" >> "{log}"
+  [ "${{AMTOOL_STATUS:-0}}" = 0 ] || echo "amtool: подставная ошибка check-config" >&2
 fi
 exit "${{AMTOOL_STATUS:-0}}"
 ''')
@@ -282,11 +286,31 @@ def test_real_config_check_rejects_unknown_field(tmp_path):
     (CONFIG_OK, 0, False), (CONFIG_NO_RULES, 0, False),
 ])
 def test_config_check_removes_temporary_directory(config_check, output, amtool_status, local):
-    """Временный каталог (копии конфигураций или пустой каталог реквизитов) удаляется всегда."""
+    """Временный каталог (копии конфигураций или пустой каталог реквизитов) удаляется всегда.
+
+    Каталог создаётся в TMPDIR и используется инструментами проверки, а ошибка вызвана
+    предусмотренной причиной: иначе вариант прошёл бы и при постороннем отказе, например
+    mktemp до создания каталога.
+    """
     _, _, run = config_check
-    result, _ = run(output, local=local, amtool_status=amtool_status)
+    result, log = run(output, local=local, amtool_status=amtool_status)
     assert (result.returncode == 0) == (output == CONFIG_OK and amtool_status == 0)
+    # Каталог, в котором инструменты проверяли копии (локально) или который Compose получил
+    # вместо каталога реквизитов.
+    used = set(re.findall(r"(?:tmp=|compose run .* secrets=)(\S+)", log))
+    assert len(used) == 1, log
+    temp_dir = used.pop()
+    assert os.path.dirname(temp_dir) == str(run.temp_root)
+    assert not os.path.exists(temp_dir)
     assert list(run.temp_root.iterdir()) == []
+    # promtool check config вызван: локально — с копией prometheus.yml, иначе — в Compose.
+    assert ("rule_files " if local else "/bin/promtool prometheus check config") in log
+    if output == CONFIG_NO_RULES:
+        assert "prometheus.yml не подключил правила" in result.stderr
+    if amtool_status:
+        assert re.search(r"^templates .* tmp=", log, re.M), log
+        assert "amtool: подставная ошибка check-config" in result.stderr
+        assert "не подключил правила" not in result.stderr
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])

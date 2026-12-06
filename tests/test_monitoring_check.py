@@ -2,7 +2,8 @@
 
 Сервер имитирует ответы Prometheus, Alertmanager и экспортёра; Docker и реальные сервисы
 не используются. Проверяются общий срок ожидания, тайм-аут зависшего запроса,
-недоступность сервиса и штатное завершение ожидания.
+недоступность сервиса, штатное завершение ожидания, строгая проверка ответов API и метрик
+экспортёра и согласованность экспортёра и Prometheus в одной попытке.
 """
 
 import json
@@ -29,20 +30,53 @@ TRICKLE_HEADERS = object()
 TRICKLE_BODY = object()
 
 
+class Delayed:
+    """Ответ, отправляемый через seconds: каждый запрос укладывается в свой тайм-аут."""
+
+    def __init__(self, seconds, response):
+        self.seconds, self.response = seconds, response
+
+
 def _success(data):
     return {"status": "success", "data": data}
 
 
-def stack_responses(scenario="S0", alerts=(), alertmanager=(), f1="0.5524"):
-    """Ответы работающего стека: цель up, оба правила ok, F1 и порог приняты Prometheus."""
-    exposition = "".join(f"# TYPE {name} gauge\n{line}\n" for name, line in METRICS.items())
-    score = {"metric": {"__name__": "ml_model_f1_score", "job": "model", "scenario": scenario,
-                        "intensity": "50" if scenario == "S3" else ""}, "value": [0, f1]}
-    threshold = {"metric": {"__name__": "ml_model_f1_threshold", "job": "model"},
-                 "value": [0, "0.53"]}
+def exposition(scenario="S0", f1="0.5524", threshold="0.53"):
+    """/metrics экспортёра в формате prometheus_client: HELP, TYPE и по одному ряду."""
+    intensity = "50" if scenario == "S3" else ""
+    lines = {**METRICS,
+             "ml_model_f1_score": f'ml_model_f1_score{{intensity="{intensity}",scenario="{scenario}"}} {f1}',
+             "ml_model_f1_threshold": f"ml_model_f1_threshold {threshold}"}
+    return "".join(f"# HELP {name} F1\n# TYPE {name} gauge\n{line}\n" for name, line in lines.items())
+
+
+def vector(*samples):
+    return _success({"resultType": "vector", "result": list(samples)})
+
+
+def score_sample(scenario="S0", f1="0.5524", **labels):
+    return {"metric": {"__name__": "ml_model_f1_score", "instance": "model-exporter:8000",
+                       "job": "model", "scenario": scenario,
+                       "intensity": "50" if scenario == "S3" else "", **labels},
+            "value": [0, f1]}
+
+
+def threshold_sample(value="0.53"):
+    return {"metric": {"__name__": "ml_model_f1_threshold", "instance": "model-exporter:8000",
+                       "job": "model"}, "value": [0, value]}
+
+
+def stack_responses(scenario="S0", alerts=(), alertmanager=(), f1="0.5524", threshold="0.53",
+                    exporter=None):
+    """Ответы работающего стека: цель up, оба правила ok, F1 и порог приняты Prometheus.
+
+    exporter — (сценарий, F1) экспортёра, если он уже отличается от принятого Prometheus.
+    """
+    exporter_scenario, exporter_f1 = exporter or (scenario, f1)
+    score, limit = score_sample(scenario, f1), threshold_sample(threshold)
     return {
         "/-/ready": (200, "Ready."),
-        "/metrics": (200, exposition),
+        "/metrics": (200, exposition(exporter_scenario, exporter_f1, threshold)),
         "/api/v1/targets": (200, _success({"activeTargets": [
             {"labels": {"job": "prometheus"}, "health": "up"},
             {"labels": {"job": "model"}, "health": "up", "scrapeUrl": "http://model-exporter:8000/metrics"},
@@ -50,8 +84,8 @@ def stack_responses(scenario="S0", alerts=(), alertmanager=(), f1="0.5524"):
         "/api/v1/rules": (200, _success({"groups": [{"rules": [
             {"name": name, "health": "ok", "state": "inactive"}
             for name in monitoring_check.EXPECTED_ALERTS]}]})),
-        "/api/v1/query": lambda query: (200, _success({"result": [
-            score if "ml_model_f1_score" in query else threshold]})),
+        "/api/v1/query": lambda query: (200, vector(score if "ml_model_f1_score" in query
+                                                    else limit)),
         "/api/v1/alerts": (200, _success({"alerts": list(alerts)})),
         "/api/v2/alerts": (200, list(alertmanager)),
     }
@@ -71,6 +105,10 @@ class FakeStack:
                 response = stack.responses.get(parsed.path, (404, "not found"))
                 if callable(response):
                     response = response(parsed.query)
+                if isinstance(response, Delayed):
+                    if stack.release.wait(response.seconds):
+                        return
+                    response = response.response
                 if response is HANG:
                     stack.release.wait(30)
                     return
@@ -223,7 +261,7 @@ def _rules_not_evaluated(responses):
 
 
 def _no_series(responses):
-    responses["/api/v1/query"] = (200, _success({"result": []}))
+    responses["/api/v1/query"] = (200, vector())
 
 
 @pytest.mark.parametrize("break_stack, message", [
@@ -354,7 +392,7 @@ def test_malformed_api_response_is_an_error(stack, capsys, path, body):
 
 def test_malformed_query_value_is_an_error(stack, capsys):
     responses = stack_responses()
-    responses["/api/v1/query"] = (200, _success({"result": [{"metric": {}, "value": [0]}]}))
+    responses["/api/v1/query"] = (200, vector({"metric": {"job": "model"}, "value": [0]}))
     code, _ = run("ready", stack(responses).url, timeout="0.5")
     assert code == 1
     assert "неожиданный формат значения" in capsys.readouterr().err
@@ -386,3 +424,375 @@ def test_only_http_urls(capsys):
     code, _ = run("ready", "https://127.0.0.1:1", timeout="0.3")
     assert code == 1
     assert "только адреса http://" in capsys.readouterr().err
+
+
+# --- Неполные ответы API ------------------------------------------------------------------------
+
+def _workers():
+    return [t for t in threading.enumerate() if t.name == "monitoring-check-http" and t.is_alive()]
+
+
+AM_ACTIVE_S3 = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S3"},
+                "status": {"state": "active"}}
+
+
+@pytest.mark.parametrize("command, path, body", [
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v1/alerts", _success({})),
+    (["ready", "--scenario", "S0", "--healthy"], "/api/v1/alerts", _success({})),
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v2/alerts",
+     [{"labels": {"alertname": "ModelF1Degradation"}}]),
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v2/alerts",
+     [{"labels": {"alertname": "ModelF1Degradation"}, "status": {"state": "resolved?"}}]),
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v2/alerts",
+     [{"status": {"state": "active"}}]),
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v1/alerts",
+     _success({"alerts": [{"labels": {"alertname": "ModelF1Degradation"}, "state": "unknown"}]})),
+    (["alert", "ModelF1Degradation", "--state", "inactive"], "/api/v1/alerts",
+     _success({"alerts": [{"state": "firing"}]})),
+    (["alert", "ModelF1Degradation", "--state", "firing", "--scenario", "S3"], "/api/v1/alerts",
+     _success({"alerts": [{"labels": {"alertname": "ModelF1Degradation"}, "state": "firing"}]})),
+    (["ready"], "/api/v1/query", _success({"result": []})),
+    (["ready"], "/api/v1/query", _success({"resultType": "vector"})),
+    (["ready"], "/api/v1/targets", _success({})),
+    (["ready"], "/api/v1/rules", _success({"groups": [{"name": "ml-model-quality"}]})),
+])
+def test_incomplete_api_response_is_an_error(stack, capsys, command, path, body):
+    """Отсутствующее поле или неизвестное состояние — ошибка, а не пустой список или норма."""
+    responses = stack_responses()
+    responses[path] = (200, body)
+    code, _ = run(command[0], stack(responses).url, *command[1:], timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err and path in err
+
+
+@pytest.mark.parametrize("state, firing, inactive, message", [
+    ("suppressed", 1, 1, "подавлен (silence или inhibit)"),
+    ("unprocessed", 1, 1, "ещё не обработан"),
+])
+def test_suppressed_alert_is_neither_notified_nor_resolved(stack, capsys, state, firing, inactive,
+                                                           message):
+    """Подавленное уведомление не засчитывается ни как Firing, ни как завершение алерта."""
+    am = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S3"}, "status": {"state": state}}
+    fake = stack(stack_responses(alerts=[FIRING], alertmanager=[am]))
+    assert run("alert", fake.url, "ModelF1Degradation", "--state", "firing", timeout="0.5")[0] == firing
+    fake.responses = stack_responses(alertmanager=[am])
+    assert run("alert", fake.url, "ModelF1Degradation", "--state", "inactive",
+               timeout="0.5")[0] == inactive
+    assert message in capsys.readouterr().err
+
+
+def test_resolved_alert_with_two_valid_empty_lists(stack, capsys):
+    """Завершение: оба API отвечают корректными пустыми списками."""
+    code, _ = run("alert", stack().url, "ModelF1Degradation", "--state", "inactive")
+    assert code == 0
+    assert "Prometheus — inactive, Alertmanager — нет алерта" in capsys.readouterr().out
+
+
+def test_alertmanager_request_includes_suppressed_alerts(stack):
+    fake = stack()
+    run("alert", fake.url, "ModelF1Degradation", "--state", "inactive")
+    assert "/api/v2/alerts" in fake.calls
+
+
+# --- Некорректные значения и метрики --------------------------------------------------------------
+
+@pytest.mark.parametrize("line", [
+    'ml_model_f1_score{intensity="",scenario="S0" 0.5524',
+    'ml_model_f1_score{intensity="",scenario=S0} 0.5524',
+    'ml_model_f1_score{intensity="",scenario="S0"} INVALID',
+    'ml_model_f1_score{intensity="",scenario="S0"}',
+    'ml_model_f1_score{intensity="",scenario="S0"} NaN',
+    'ml_model_f1_score{intensity="",scenario="S0"} +Inf',
+    'ml_model_f1_score{intensity="",scenario="S0"} 1.5',
+    'ml_model_f1_score{intensity="",scenario="S0"} 0x1p-1',
+    'ml_model_f1_score{intensity="",scenario="S9"} 0.5524',
+    'ml_model_f1_score{intensity="",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="55",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="50",scenario="S0"} 0.5524',
+    'ml_model_f1_score{scenario="S0"} 0.5524',
+    'ml_model_f1_score{intensity="",scenario="S0",extra="1"} 0.5524',
+    'ml_model_f1_score{intensity="",intensity="",scenario="S0"} 0.5524',
+    'ml_model_f1_score 0.5524',
+])
+def test_ready_rejects_malformed_exporter_score(stack, capsys, line):
+    """Строки экспортёра с повреждёнными метками, нечисловым или отсутствующим значением."""
+    responses = stack_responses()
+    text = responses["/metrics"][1]
+    responses["/metrics"] = (200, re.sub(r"^ml_model_f1_score\{.*$", line.replace("\\", "\\\\"),
+                                         text, flags=re.M))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", "--healthy", timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "экспортёр" in err and "ml_model_f1_score" in err and "Норма" not in err
+
+
+@pytest.mark.parametrize("extra", [
+    "ml_model_f1_threshold 0.53",
+    'ml_model_f1_score{intensity="",scenario="S1"} 0.5549',
+    'ml_model_f1_reference{scenario="S0"} 0.5462',
+])
+def test_ready_rejects_repeated_or_labelled_exporter_series(stack, capsys, extra):
+    responses = stack_responses()
+    responses["/metrics"] = (200, responses["/metrics"][1] + extra + "\n")
+    code, _ = run("ready", stack(responses).url, timeout="0.5")
+    assert code == 1
+    assert "экспортёр" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("threshold", ["NaN", "+Inf", "1.01", "-0.1", "abc"])
+def test_ready_rejects_invalid_threshold(stack, capsys, threshold):
+    code, _ = run("ready", stack(stack_responses(threshold=threshold)).url, timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "ml_model_f1_threshold" in err
+
+
+def test_healthy_rejects_nan_f1(stack, capsys):
+    """F1 = NaN не сравнивается с порогом и не подтверждает норму."""
+    code, _ = run("ready", stack(stack_responses(f1="NaN")).url, "--scenario", "S0", "--healthy",
+                  timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "не является конечным числом" in err
+
+
+@pytest.mark.parametrize("query_response, message", [
+    (vector(score_sample(), score_sample("S1", "0.5549")), "2 рядов ml_model_f1_score"),
+    (vector(score_sample(f1="NaN")), "не является конечным числом"),
+    (vector(score_sample(f1="+Inf")), "не является конечным числом"),
+    (vector(score_sample(scenario="S9")), "неизвестный сценарий"),
+    (vector(score_sample(extra="1")), "метки"),
+    (vector({"metric": {"__name__": "ml_model_f1_score", "job": "model", "scenario": "S0"},
+             "value": [0, "0.5524"]}), "метки"),
+])
+def test_ready_rejects_invalid_prometheus_score(stack, capsys, query_response, message):
+    responses = stack_responses()
+    responses["/api/v1/query"] = lambda query: (
+        (200, query_response) if "ml_model_f1_score" in query else (200, vector(threshold_sample())))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", "--healthy", timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert message in err and "Норма" not in err
+
+
+@pytest.mark.parametrize("thresholds, message", [
+    ([threshold_sample("0.53"), threshold_sample("0.9")], "2 рядов ml_model_f1_threshold"),
+    ([{"metric": {"__name__": "ml_model_f1_threshold", "job": "model", "scenario": "S0"},
+       "value": [0, "0.53"]}], "лишние метки"),
+])
+def test_ready_rejects_ambiguous_prometheus_threshold(stack, capsys, thresholds, message):
+    """Порог не берётся из первого попавшегося ряда."""
+    responses = stack_responses()
+    responses["/api/v1/query"] = lambda query: (
+        (200, vector(score_sample())) if "ml_model_f1_score" in query else (200, vector(*thresholds)))
+    code, _ = run("ready", stack(responses).url, timeout="0.5")
+    assert code == 1
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("f1, exporter_f1, healthy", [
+    ("0", "0.0", False), ("1", "1.0", True), ("0.00005", "5e-05", False)])
+def test_boundary_values_are_accepted(stack, capsys, f1, exporter_f1, healthy):
+    """0 и 1 и запись с порядком — корректные значения F1 из [0, 1]."""
+    responses = stack_responses(f1=f1)
+    responses["/metrics"] = (200, exposition(f1=exporter_f1))
+    flags = ["--healthy"] if healthy else []
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", *flags)
+    assert code == 0, capsys.readouterr().err
+
+
+def test_real_exporter_exposition_is_accepted(stack, capsys):
+    """Фактический формат /metrics: prometheus_client с именами и метками экспортёра."""
+    from prometheus_client import CollectorRegistry, generate_latest
+    from prometheus_client.core import GaugeMetricFamily
+
+    from src import metrics_exporter
+
+    class Collector:
+        def collect(self):
+            for name, value in ((metrics_exporter.THRESHOLD_METRIC, 0.53),
+                                (metrics_exporter.REFERENCE_METRIC, 0.5461818181818182)):
+                family = GaugeMetricFamily(name, "Порог или эталонный F1")
+                family.add_metric([], value)
+                yield family
+            score = GaugeMetricFamily(metrics_exporter.SCORE_METRIC, "F1 активного сценария",
+                                      labels=metrics_exporter.SCORE_LABELS)
+            score.add_metric(["S3", "50"], 0.5083231831100284)
+            yield score
+
+    registry = CollectorRegistry()
+    registry.register(Collector())
+    responses = stack_responses(scenario="S3", f1="0.5083231831100284")
+    responses["/metrics"] = (200, generate_latest(registry).decode())
+    code, _ = run("ready", stack(responses).url, "--scenario", "S3")
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert "F1 = 0.5083 (сценарий S3, интенсивность 50%), порог = 0.5300" in out
+
+
+# --- Согласованность экспортёра и Prometheus --------------------------------------------------------
+
+def test_healthy_rejects_stale_prometheus_scenario(stack, capsys):
+    """Экспортёр уже публикует S3, а Prometheus ещё хранит S0: норма S0 не подтверждается."""
+    responses = stack_responses(scenario="S0", f1="0.5524", exporter=("S3", "0.5083"))
+    url = stack(responses).url
+    code, _ = run("ready", url, "--scenario", "S0", "--healthy", timeout="0.5")
+    assert code == 1
+    assert "экспортёр публикует F1 сценария S3, ожидается S0" in capsys.readouterr().err
+    code, _ = run("ready", url, "--healthy", timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "ещё не принял текущие значения экспортёра: сценарий S0 в Prometheus, S3 у экспортёра" in err
+
+
+def test_ready_rejects_value_mismatch(stack, capsys):
+    responses = stack_responses(f1="0.5524", exporter=("S0", "0.5600"))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", timeout="0.5")
+    assert code == 1
+    assert "F1 = 0.5524 в Prometheus, 0.56 у экспортёра" in capsys.readouterr().err
+
+
+def test_ready_waits_for_prometheus_to_scrape_new_scenario(stack, capsys):
+    """Переход S0 → S3: успех только после того, как Prometheus принял S3 экспортёра."""
+    responses = stack_responses(scenario="S3", f1="0.5083")
+    polls = []
+
+    def prometheus_query(query):
+        if "ml_model_f1_score" in query:
+            polls.append(query)
+            return 200, vector(score_sample("S0", "0.5524") if len(polls) < 3
+                               else score_sample("S3", "0.5083"))
+        return 200, vector(threshold_sample())
+
+    responses["/api/v1/query"] = prometheus_query
+    code, _ = run("ready", stack(responses).url, "--scenario", "S3")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(polls) >= 3
+    assert "F1 = 0.5083 (сценарий S3, интенсивность 50%)" in out and "0.5524" not in out
+
+
+def test_ready_at_s3_without_healthy_reports_firing_alert(stack, capsys):
+    """При S3 готовность подтверждается и без нормы; активный алерт выводится."""
+    fake = stack(stack_responses(scenario="S3", f1="0.5083", alerts=[FIRING]))
+    code, _ = run("ready", fake.url, "--scenario", "S3")
+    assert code == 0
+    assert "Активные алерты Prometheus: ModelF1Degradation (firing)" in capsys.readouterr().out
+
+
+def test_healthy_waits_until_alert_resolved(stack, capsys):
+    """Появившийся алерт откладывает подтверждение нормы до его завершения."""
+    responses = stack_responses()
+    polls = []
+    unavailable = {"labels": {"alertname": "ModelMetricsUnavailable"}, "state": "firing"}
+
+    def prometheus_alerts(query):
+        polls.append(query)
+        return 200, _success({"alerts": [unavailable] if len(polls) < 3 else []})
+
+    responses["/api/v1/alerts"] = prometheus_alerts
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", "--healthy")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(polls) == 3
+    assert "Норма подтверждена" in out and "ModelMetricsUnavailable (" not in out
+
+
+def test_ready_output_and_decision_from_one_observation(stack, capsys):
+    """После решения о норме нет запроса, который мог бы ему противоречить."""
+    responses = stack_responses()
+    polls = []
+    unavailable = {"labels": {"alertname": "ModelMetricsUnavailable"}, "state": "firing"}
+
+    def prometheus_alerts(query):
+        polls.append(query)
+        return 200, _success({"alerts": [] if len(polls) == 1 else [unavailable]})
+
+    responses["/api/v1/alerts"] = prometheus_alerts
+    fake = stack(responses)
+    code, _ = run("ready", fake.url, "--scenario", "S0", "--healthy")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(polls) == 1 and fake.calls[-1] == "/api/v1/alerts"
+    assert "Активные алерты Prometheus: нет" in out and "ModelMetricsUnavailable (" not in out
+
+
+# --- Общий срок ------------------------------------------------------------------------------------
+
+def test_hanging_final_request_fails_within_deadline(stack, capsys):
+    """Зависший последний запрос: ошибка в пределах общего срока, а не код 0 после него."""
+    responses = stack_responses()
+    responses["/api/v1/alerts"] = HANG
+    code, elapsed = run("ready", stack(responses).url, timeout="0.5", request_timeout="3")
+    assert code == 1
+    # Срок 0,5 с, ожидание потока 0,1 с; запас на планирование процессов, но меньше
+    # тайм-аута запроса 3 с, который продлил бы ожидание при ошибке.
+    assert elapsed < 1.5
+    assert "не пройдена за 0.5 с" in capsys.readouterr().err
+
+
+def test_slow_requests_do_not_extend_deadline(stack, capsys):
+    """Несколько медленных ответов, каждый короче тайм-аута, не продлевают общий срок."""
+    responses = stack_responses()
+    for path in ("/api/v1/query", "/api/v1/alerts"):
+        responses[path] = Delayed(0.25, responses[path]) if not callable(responses[path]) else (
+            lambda query, inner=responses[path]: Delayed(0.25, inner(query)))
+    code, elapsed = run("ready", stack(responses).url, "--healthy", timeout="0.6", request_timeout="5")
+    assert code == 1
+    assert elapsed < 1.5
+    assert "не пройдена за 0.6 с" in capsys.readouterr().err
+
+
+def test_no_success_after_deadline(stack, capsys):
+    """Бюджет не переиспользуется на несколько запросов: успех возможен только до срока.
+
+    Шесть медленных запросов прежней проверки укладывались каждый в свой тайм-аут, но вместе
+    выходили за срок 1 с, и команда завершалась успешно примерно через 1,5 с.
+    """
+    responses = stack_responses()
+    for path in ("/api/v1/query", "/api/v1/alerts"):
+        inner = responses[path]
+        responses[path] = (lambda query, inner=inner: Delayed(0.25, inner(query))) if callable(inner) \
+            else Delayed(0.25, inner)
+    code, elapsed = run("ready", stack(responses).url, "--healthy", timeout="1", request_timeout="5")
+    # Допуск 0,2 с на планирование процессов; при успехе три медленных запроса занимают ~0,75 с.
+    assert code == 1 or elapsed < 1.2, (code, elapsed, capsys.readouterr())
+
+
+def test_no_request_after_deadline():
+    deadline = monitoring_check.Deadline(0.05, request_timeout=5)
+    assert 0 < deadline.request() <= 0.05
+    time.sleep(0.06)
+    with pytest.raises(monitoring_check.DeadlineExpired):
+        deadline.request()
+
+
+def test_result_after_deadline_is_not_accepted():
+    deadline = monitoring_check.Deadline(0.1)
+
+    def late(_):
+        time.sleep(0.15)
+        return "готово"
+
+    with pytest.raises(monitoring_check.CheckError, match="после истечения общего срока"):
+        monitoring_check.wait(deadline, late, "проверка")
+
+
+@pytest.mark.parametrize("option", ["--timeout", "--request-timeout"])
+@pytest.mark.parametrize("value", ["inf", "nan", "0", "-1"])
+def test_only_finite_positive_timeouts(capsys, option, value):
+    with pytest.raises(SystemExit) as exit_info:
+        monitoring_check.main(["ready", option, value])
+    assert exit_info.value.code == 2
+    assert "конечным числом больше 0" in capsys.readouterr().err
+
+
+def test_aborted_workers_do_not_accumulate(stack, capsys):
+    responses = stack_responses()
+    responses["/metrics"] = HANG
+    run("ready", stack(responses).url, timeout="1", request_timeout="0.3")
+    finished = time.monotonic() + 2
+    while _workers() and time.monotonic() < finished:
+        time.sleep(0.05)
+    assert _workers() == []
