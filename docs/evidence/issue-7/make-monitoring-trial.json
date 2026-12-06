@@ -1,0 +1,49 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "6a96b3af678d5285e05baac97bff30f9b42d53bc",
+  "tree": "9f0015c295db252bc3b720bb2267bb31eec8776d",
+  "scope": "Исходные команды Makefile: make monitoring, повторный make monitoring без пересоздания контейнеров, make stop с сохранением томов; неизменность ML-артефактов (модель не обучается) и очистка временных ресурсов",
+  "configuration": "Исходный Makefile без изменений; исходный docker-compose.yml проверен и запущен с дополнительным защитным файлом Compose испытательной среды (изолированная сеть без внешнего доступа, ограничения контейнеров); образ экспортёра собран без сети из проверенных зависимостей requirements.txt",
+  "duration_seconds": 359,
+  "exit_code": 0,
+  "results": {
+    "artifact-integrity": "PASS",
+    "artifact-stability": "PASS",
+    "baseline-s0": "PASS",
+    "compose-cleanup": "PASS",
+    "compose-down": "PASS",
+    "compose-repeat": "PASS",
+    "container-policy": "PASS",
+    "effective-compose-config": "PASS",
+    "image-identity": "PASS",
+    "input-staging": "PASS",
+    "make-monitoring": "PASS",
+    "make-monitoring-repeat": "PASS",
+    "make-stop": "PASS",
+    "offline-build": "PASS",
+    "offline-venv": "PASS",
+    "original-compose-config": "PASS",
+    "original-dockerfile-build": "NOT_RUN",
+    "private-network": "PASS",
+    "pytest": "NOT_RUN",
+    "resource-policy": "PASS",
+    "rootless-runtime": "PASS",
+    "runner-container-policy": "PASS",
+    "runtime-cleanup": "PASS",
+    "source-integrity": "PASS",
+    "telegram-delivery": "NOT_RUN",
+    "unmodified-compose-runtime": "NOT_RUN",
+    "volumes-retained": "PASS",
+    "web-ui": "NOT_RUN"
+  },
+  "summary": {
+    "NOT_RUN": 5,
+    "PASS": 23
+  },
+  "limitations": [
+    "Запуск полностью неизменённого docker-compose.yml (unmodified-compose-runtime) и сборка образа исходным Dockerfile с загрузкой зависимостей из PyPI (original-dockerfile-build) не испытывались (NOT_RUN)",
+    "Переключение S0 → S3 → S0, доставка в Telegram, веб-интерфейсы и pytest в этом прогоне не проверялись (NOT_RUN)",
+    "Значения F1, время готовности и журналы в отчёт не включены"
+  ]
+}

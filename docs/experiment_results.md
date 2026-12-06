@@ -13,7 +13,7 @@
 | 3 | **Симуляция дрейфа.** Сценарии изменения возраста и баланса целевых классов | Выполнено | S1: `AGE + 5` у всех 5 993 строк; S2: доля дефолтов 0,4000 (3 320 строк); S3: `PAY_0 = 0` у 50% строк, F1 0,5524 → 0,5083; исходные файлы не изменяются | `make all`, этап 5 (`src.generate_drift`): проверки инвариантов и SHA-256 входов до и после | Раздел [«Сценарии S0–S3»](#сценарии-s0s3); `reports/drift/scenarios.json`, `degradation_experiment.json` |
 | 4 | **Обнаружение дрейфа через Evidently.** HTML-отчёты, значения PSI и результаты обнаружения дрейфа | Выполнено | 4 HTML-отчёта и JSON; S1: PSI `AGE` 1,1146 — дрейф `AGE`; S2: PSI `target` 0,1523 — Target Drift; S3: PSI `PAY_0` 0,2922 — дрейф `PAY_0`; S0 — дрейфа нет | `make all`, этап 6 (`src.monitor_drift`): PSI сверяется с контрольным расчётом Evidently | Раздел [«Обнаружение дрейфа Evidently»](#обнаружение-дрейфа-evidently); [S1](images/evidently_s1_age_drift.png), [S2](images/evidently_s2_target_drift.png), [S3](images/evidently_s3_pay0_drift.png); `reports/evidently/` |
 | 5 | **Расчёт fairness по полу.** Групповые показатели, DPD, DI, TPR и FPR | Выполнено | Для Reference и S0–S3: Support, Selection Rate, TPR, FPR, матрицы ошибок групп; DPD +0,009…+0,054, DI 1,014–1,074, TPR Difference −0,024…+0,043, FPR Difference −0,038…−0,022 | `make all`, этап 7 (`src.evaluate_fairness`): сверка матриц ошибок и F1 со сценариями | Раздел [«Fairness по полу»](#fairness-по-полу); [fairness_comparison.png](images/fairness_comparison.png); `reports/fairness/` |
-| 6 | **Экспорт F1 в Prometheus и настройка алерта.** Фактический сбор метрик, срабатывание алерта и получение уведомления | Выполнено | Экспортёр публикует F1 сохранённой модели: S0 0,5524, S3 0,5083; Prometheus собрал F1 S3; `ModelF1Degradation` и `ModelMetricsUnavailable` прошли Firing и Resolved; получены 4 сообщения Telegram по шаблону проекта: FIRING и RESOLVED обоих алертов. На ревизии `8a71e8d` в контейнерном испытании пройдены S0–S3, Firing и Resolved обоих алертов и доставка в Telegram. На ревизии `1cf72a8` в контейнерах пройдены S0 → S3 → S0, остановка и запуск экспортёра, веб-интерфейсы Prometheus и Alertmanager; доставка в Telegram на ней не проверялась, цепочка уведомлений не менялась с `abe9d04` | Контейнерные испытания 02.12.2026, ревизий `8a71e8d` и `1cf72a8` в испытательных конфигурациях Compose; локальная проверка экспортёра на результатах нового прогона; `promtool test rules` | Раздел [«Сквозная проверка мониторинга»](#сквозная-проверка-мониторинга); [`docs/evidence/issue-6/`](evidence/issue-6/), [`docs/evidence/issue-7/`](evidence/issue-7/) |
+| 6 | **Экспорт F1 в Prometheus и настройка алерта.** Фактический сбор метрик, срабатывание алерта и получение уведомления | Выполнено | Экспортёр публикует F1 сохранённой модели: S0 0,5524, S3 0,5083; Prometheus собрал F1 S3; `ModelF1Degradation` и `ModelMetricsUnavailable` прошли Firing и Resolved; получены 4 сообщения Telegram по шаблону проекта: FIRING и RESOLVED обоих алертов. На ревизии `8a71e8d` в контейнерном испытании пройдены S0–S3, Firing и Resolved обоих алертов и доставка в Telegram. На ревизии `1cf72a8` в контейнерах пройдены S0 → S3 → S0, остановка и запуск экспортёра, веб-интерфейсы Prometheus и Alertmanager: цели up, `ModelF1Degradation` в Firing при S3; доставка в Telegram на ней не проверялась, цепочка уведомлений не менялась с `abe9d04`. На ревизии `6a96b3a` с тем же кодом исходные `make monitoring` (дважды) и `make stop` выполнены успешно | Контейнерные испытания 02.12.2026, ревизий `8a71e8d`, `1cf72a8` и `6a96b3a`; локальная проверка экспортёра на результатах нового прогона; `promtool test rules` | Раздел [«Сквозная проверка мониторинга»](#сквозная-проверка-мониторинга); [`docs/evidence/issue-6/`](evidence/issue-6/), [`docs/evidence/issue-7/`](evidence/issue-7/); снимки экрана [целей](images/prometheus_targets_up.png), [алертов Prometheus](images/prometheus_alerts_s3_firing.png) и [Alertmanager](images/alertmanager_s3_alert.png) |
 
 Порог классификации модели (0,5504), пороги обнаружения дрейфа Evidently (PSI 0,1, доля признаков 0,5) и порог алерта по F1 (0,53) — разные величины с разным назначением; их сводка — в разделе [«Обоснование порога F1»](#обоснование-порога-f1).
 
@@ -419,7 +419,7 @@ PSI 0,1 — распространённая граница заметного �
 
 Офлайн-прогон дополнительно подтвердил сборку образа экспортёра без доступа к сети (`offline-build`) и выполнение S0, S3 и возврата к S0 в контейнерах (`baseline-s0`, `degradation-s3`, `recovery-s0`) с последующей очисткой (`compose-down`, `runtime-cleanup`).
 
-**Применимость к последующим изменениям.** После `8a71e8d` изменены `make monitoring` (ожидание готовности перенесено в `src/monitoring_check.py` с общим сроком, тайм-аутом запросов и проверкой целей, правил и приёма F1 Prometheus) и `make check-monitoring-config` (проверка `prometheus.yml` с правилами проекта и `alertmanager.yml` с шаблоном проекта, проверка Alertmanager без каталога реквизитов), добавлены тесты, обновлена документация. Экспортёр, правила, `prometheus.yml`, `alertmanager.yml`, шаблон Telegram, `docker-compose.yml` и `requirements.txt` не изменялись, поэтому результаты групп «Сценарии и F1», «Алерты», «Уведомления» и «Реквизиты и очистка» относятся и к текущему коду мониторинга. Проверка конфигураций повторена на ревизии `1cf72a8` в составе `make test` (раздел [«Испытания ревизии 1cf72a8»](#испытания-ревизии-1cf72a8)). `make-monitoring` и `make-monitoring-repeat` относятся только к рецепту ревизии `8a71e8d` и на текущем коде не повторялись; рецепт `make stop` не менялся, но выполнялся только в адаптированной конфигурации.
+**Применимость к последующим изменениям.** После `8a71e8d` изменены `make monitoring` (ожидание готовности перенесено в `src/monitoring_check.py` с общим сроком, тайм-аутом запросов и проверкой целей, правил и приёма F1 Prometheus) и `make check-monitoring-config` (проверка `prometheus.yml` с правилами проекта и `alertmanager.yml` с шаблоном проекта, проверка Alertmanager без каталога реквизитов), добавлены тесты, обновлена документация. Экспортёр, правила, `prometheus.yml`, `alertmanager.yml`, шаблон Telegram, `docker-compose.yml` и `requirements.txt` не изменялись, поэтому результаты групп «Сценарии и F1», «Алерты», «Уведомления» и «Реквизиты и очистка» относятся и к текущему коду мониторинга. Проверка конфигураций повторена на ревизии `1cf72a8` в составе `make test` (раздел [«Испытания ревизии 1cf72a8»](#испытания-ревизии-1cf72a8)). `make-monitoring` и `make-monitoring-repeat` этого испытания относятся к рецепту ревизии `8a71e8d`; на текущем коде исходные `make monitoring` (дважды) и `make stop` выполнены отдельно (раздел [«Испытание исходных команд мониторинга»](#испытание-исходных-команд-мониторинга)).
 
 **Что не подтверждено.** Испытание выполнено в адаптированной испытательной конфигурации и не равнозначно запуску исходных `Makefile` и `docker-compose.yml` на машине с локальным Docker. Веб-интерфейсы в нём не открылись (`web-ui` — BLOCKED); на ревизии `1cf72a8` они проверены.
 
@@ -444,13 +444,45 @@ PSI 0,1 — распространённая граница заметного �
 | Сервисы и сценарии | `compose-config`, `compose-up`, `baseline-s0`, `degradation-s3`, `recovery-s0`, `exporter-stopped`, `exporter-restarted`, `compose-repeat` | PASS |
 | Веб-интерфейсы | `web-ui`, `screenshot-save` | PASS |
 | Остановка и очистка | `compose-down`, `volumes-retained`, `compose-cleanup`, `browser-cleanup`, `runtime-cleanup` | PASS |
-| Исходные команды запуска и уведомления | `make-monitoring`, `make-monitoring-repeat`, `make-stop`, `telegram-delivery` | NOT_RUN во всех прогонах |
+| Исходные команды запуска и уведомления | `make-monitoring`, `make-monitoring-repeat`, `make-stop`, `telegram-delivery` | NOT_RUN во всех прогонах ревизии; команды Makefile выполнены в испытании ревизии `6a96b3a` (ниже) |
 
-**Применимость.** Сервисы запускались в испытательной конфигурации Compose — изолированная сеть контейнеров без внешнего доступа, без реквизитов Telegram, — а не исходной командой `make monitoring`. Прогоны подтверждают работу экспортёра, правил, Prometheus и Alertmanager на текущем коде, но не выполнение исходных `make monitoring`, повторного `make monitoring` и `make stop`. Отчёты не уточняют, контролировалось ли в `degradation-s3` и `recovery-s0` состояние алерта или только значение F1; переходы Firing и Resolved обоих алертов подтверждены испытаниями 02.12.2026 и ревизии `8a71e8d` на тех же правилах и конфигурациях.
+**Применимость.** Сервисы запускались в испытательной конфигурации Compose — изолированная сеть контейнеров без внешнего доступа, без реквизитов Telegram, — а не исходной командой `make monitoring`. Прогоны подтверждают работу экспортёра, правил, Prometheus и Alertmanager на текущем коде; выполнение исходных `make monitoring`, повторного `make monitoring` и `make stop` подтверждено отдельным испытанием (раздел [«Испытание исходных команд мониторинга»](#испытание-исходных-команд-мониторинга)). Отчёты не уточняют, контролировалось ли в `degradation-s3` и `recovery-s0` состояние алерта или только значение F1; переходы Firing и Resolved обоих алертов подтверждены испытаниями 02.12.2026 и ревизии `8a71e8d` на тех же правилах и конфигурациях.
 
 **Уведомления Telegram.** Новая доставка в Telegram не проводилась. Реальная доставка FIRING и RESOLVED обоих алертов подтверждена испытаниями 02.12.2026 (канал Telegram — `e8ce6ce`, сквозное испытание — `abe9d04`) и испытанием ревизии `8a71e8d`. С ревизии `abe9d04` `alertmanager.yml`, `telegram.tmpl`, правила, экспортёр и `docker-compose.yml` не менялись.
 
-**Снимки экрана.** Три снимка экрана браузерного прогона в репозиторий не добавлены; их содержание в отчёте не описано.
+**Снимки экрана.** Браузерный прогон сохранил три снимка экрана при сценарии S3; их содержание в отчёте не описано и проверено визуально, изображения без метаданных добавлены в `images/`:
+
+| Снимок | Что показано |
+|---|---|
+| [prometheus_targets_up.png](images/prometheus_targets_up.png) | Prometheus, Target health: цели `model` (`model-exporter:8000`) и `prometheus` — UP |
+| [prometheus_alerts_s3_firing.png](images/prometheus_alerts_s3_firing.png) | Prometheus, Alerts: группа `ml-model-quality` из `model_alerts.yml`; `ModelF1Degradation` — FIRING (1), `ModelMetricsUnavailable` — INACTIVE |
+| [alertmanager_s3_alert.png](images/alertmanager_s3_alert.png) | Alertmanager: получатель `telegram`, активный алерт `ModelF1Degradation` с метками `scenario="S3"`, `intensity="50"`, `severity="critical"` |
+
+Снимки подтверждают Firing в Prometheus и передачу алерта в Alertmanager, но не доставку в Telegram.
+
+### Испытание исходных команд мониторинга
+
+Ревизия `6a96b3a` (tree `9f0015c`) отличается от `1cf72a8` только документацией. В контейнерах без доступа к внешней сети на снимке репозитория выполнены исходные команды Makefile: `make monitoring`, повторный `make monitoring` и `make stop`. Итог — 23 PASS, 5 NOT_RUN, FAIL и BLOCKED нет; длительность 359 с, код завершения 0. Выписка — [make-monitoring-trial.json](evidence/issue-7/make-monitoring-trial.json).
+
+| Группа | Проверки | Статус |
+|---|---|---|
+| Снимок, артефакты, среда | `source-integrity`, `input-staging`, `artifact-integrity`, `image-identity`, `offline-venv`, `offline-build`, `rootless-runtime`, `private-network`, `container-policy`, `runner-container-policy`, `resource-policy` | PASS |
+| Конфигурация Compose | `original-compose-config` (исходный `docker-compose.yml`), `effective-compose-config` (с защитным файлом испытательной среды) | PASS |
+| Исходные команды Makefile | `make-monitoring`, `make-monitoring-repeat`, `make-stop` | PASS |
+| Сервисы | `baseline-s0`, `compose-repeat`, `compose-down`, `volumes-retained` | PASS |
+| ML-артефакты | `artifact-stability` | PASS |
+| Очистка | `compose-cleanup`, `runtime-cleanup` | PASS |
+| Не выполнялись | `original-dockerfile-build`, `unmodified-compose-runtime`, `telegram-delivery`, `web-ui`, `pytest` | NOT_RUN |
+
+Что подтверждено:
+
+- `make monitoring` по исходному рецепту запустил Prometheus, Alertmanager и экспортёр и завершился успешно; рецепт завершается ошибкой, если `src.monitoring_check ready` не подтвердил готовность сервисов, публикацию трёх метрик F1, цель `model` в состоянии up, загрузку обоих правил и приём F1 Prometheus;
+- повторный `make monitoring` завершился успешно без пересоздания контейнеров (`make-monitoring-repeat`, `compose-repeat`);
+- `make stop` остановил сервисы, тома Prometheus и Alertmanager сохранились до очистки испытательной среды (`volumes-retained`);
+- ML-артефакты за время испытания не изменились (`artifact-integrity`, `artifact-stability`): запуск мониторинга не обучает модель;
+- временные ресурсы удалены (`compose-cleanup`, `runtime-cleanup`).
+
+**Применимость.** `Makefile` выполнялся без изменений. Исходный `docker-compose.yml` прошёл проверку конфигурации, а сервисы запускались с дополнительным защитным файлом Compose испытательной среды: изолированная сеть без внешнего доступа и ограничения контейнеров. Образ экспортёра собран без сети из проверенных зависимостей `requirements.txt`. Запуск полностью неизменённого `docker-compose.yml` (`unmodified-compose-runtime`) и сборка образа исходным `exporter.Dockerfile` с загрузкой зависимостей из PyPI (`original-dockerfile-build`) не испытывались. Переключение S0 → S3 → S0, доставка в Telegram и веб-интерфейсы в этом прогоне не проверялись; на том же коде они подтверждены испытаниями ревизии `1cf72a8` и ранее. Значения F1, время готовности и журналы в отчёт не включены.
 
 ## Подтверждающие материалы
 
@@ -462,6 +494,9 @@ PSI 0,1 — распространённая граница заметного �
 | [images/evidently_s1_age_drift.png](images/evidently_s1_age_drift.png) | HTML-отчёт S1: дрейф `AGE`, PSI 1,114554 | `reports/evidently/s1_drift_report.html` того же запуска, headless Chromium |
 | [images/evidently_s2_target_drift.png](images/evidently_s2_target_drift.png) | HTML-отчёт S2: Target Drift, PSI 0,152 | `s2_drift_report.html` |
 | [images/evidently_s3_pay0_drift.png](images/evidently_s3_pay0_drift.png) | HTML-отчёт S3: дрейф `PAY_0`, PSI 0,29223 | `s3_drift_report.html` |
+| [images/prometheus_targets_up.png](images/prometheus_targets_up.png) | Prometheus: цели `model` и `prometheus` — UP | Браузерный прогон ревизии `1cf72a8`, сценарий S3 |
+| [images/prometheus_alerts_s3_firing.png](images/prometheus_alerts_s3_firing.png) | Prometheus `/alerts`: `ModelF1Degradation` — FIRING, `ModelMetricsUnavailable` — INACTIVE | то же |
+| [images/alertmanager_s3_alert.png](images/alertmanager_s3_alert.png) | Alertmanager: алерт `ModelF1Degradation`, `scenario="S3"`, получатель `telegram` | то же |
 | [evidence/issue-6/01-prometheus-f1-s3.png](evidence/issue-6/01-prometheus-f1-s3.png) | Prometheus `/query`: F1 S3 50% = 0.5083231831100284 | Испытание полного стека, 02.12.2026 |
 | [evidence/issue-6/02-prometheus-alert-pending.png](evidence/issue-6/02-prometheus-alert-pending.png) | `/alerts`: `ModelF1Degradation` в Pending. Интерфейс переведён браузером (`job="модель"`) | то же |
 | [evidence/issue-6/04-alertmanager-active.png](evidence/issue-6/04-alertmanager-active.png) | Alertmanager: активная группа `ModelF1Degradation`, получатель `telegram` | Испытание канала Telegram |
@@ -472,8 +507,9 @@ PSI 0,1 — распространённая граница заметного �
 | [evidence/issue-7/offline-trial.json](evidence/issue-7/offline-trial.json) | Выписка: статусы 13 проверок офлайн-прогона ревизии `8a71e8d` | то же |
 | [evidence/issue-7/ml-train-trial.json](evidence/issue-7/ml-train-trial.json), [ml-reuse-trial.json](evidence/issue-7/ml-reuse-trial.json), [makefile-recheck-trial.json](evidence/issue-7/makefile-recheck-trial.json) | Выписки: `make all`, `make test`, pytest 388 без пропусков, тесты Makefile 24 из 24 | Испытания ревизии `1cf72a8` |
 | [evidence/issue-7/compose-monitoring-trial.json](evidence/issue-7/compose-monitoring-trial.json), [browser-trial.json](evidence/issue-7/browser-trial.json) | Выписки: сервисы мониторинга в контейнерах, S0 → S3 → S0, экспортёр, веб-интерфейсы | то же |
+| [evidence/issue-7/make-monitoring-trial.json](evidence/issue-7/make-monitoring-trial.json) | Выписка: исходные `make monitoring` (дважды) и `make stop`, неизменность ML-артефактов, очистка | Испытание ревизии `6a96b3a` |
 
-Изображения хранятся без метаданных, контрольные суммы — в `images/SHA256SUMS.txt` и `evidence/issue-6/SHA256SUMS.txt`, выписок — в `evidence/issue-7/SHA256SUMS.txt`. Скриншоты Prometheus, Alertmanager и Telegram получены в испытаниях 02.12.2026 и хранятся в `evidence/issue-6/` вместе с остальными материалами той задачи; конфигурации мониторинга и шаблон Telegram с тех пор не менялись. Скриншота `/alerts` Prometheus в состоянии Firing в репозитории нет: переход подтверждён API Prometheus и Alertmanager. Три снимка экрана браузерного прогона ревизии `1cf72a8` в репозиторий не добавлены.
+Изображения хранятся без метаданных, контрольные суммы — в `images/SHA256SUMS.txt` и `evidence/issue-6/SHA256SUMS.txt`, выписок — в `evidence/issue-7/SHA256SUMS.txt`. Скриншоты испытаний 02.12.2026, включая Telegram, хранятся в `evidence/issue-6/` вместе с остальными материалами той задачи; конфигурации мониторинга и шаблон Telegram с тех пор не менялись. Снимки экрана Prometheus и Alertmanager текущего кода, включая `/alerts` в состоянии Firing, получены в браузерном прогоне ревизии `1cf72a8` и хранятся в `images/`.
 
 ## Выводы
 
@@ -482,7 +518,7 @@ PSI 0,1 — распространённая граница заметного �
 3. Evidently обнаруживает искусственные изменения: дрейф `AGE` в S1, Target Drift в S2, дрейф `PAY_0` в S3. Дрейф и качество связаны неоднозначно: S1 — дрейф без потери качества, S2 — рост F1 из-за баланса классов, S3 — снижение F1 без дрейфа датасета.
 4. Критический порог PSI экспериментально не определён: F1 снижается монотонно, без точки перелома. Для алерта используется порог по самому F1 — 0,53, разделяющий S0 и S3.
 5. Групповые показатели fairness по полу во всех выборках в пределах ориентира DI 0,8–1,25; DPD и DI зависят от баланса классов, смена знака TPR Difference между Reference и S0 не выходит за пределы выборочной изменчивости, деградация в S3 затронула TPR женщин сильнее.
-6. Мониторинг F1 в Prometheus с уведомлениями Alertmanager в Telegram сработал и завершился в обоих алертах в испытаниях 02.12.2026 и ревизии `8a71e8d`. На ревизии `1cf72a8` в испытательной конфигурации Compose подтверждены сбор F1, деградация S3 и возврат к S0, недоступность и восстановление экспортёра, работа веб-интерфейсов; `make all` и `make test` — 388 тестов без пропусков. Исходные `make monitoring` и `make stop` на текущем коде не выполнялись, доставка в Telegram на нём не повторялась.
+6. Мониторинг F1 в Prometheus с уведомлениями Alertmanager в Telegram сработал и завершился в обоих алертах в испытаниях 02.12.2026 и ревизии `8a71e8d`. На ревизии `1cf72a8` в испытательной конфигурации Compose подтверждены сбор F1, деградация S3 и возврат к S0, недоступность и восстановление экспортёра, работа веб-интерфейсов; `make all` и `make test` — 388 тестов без пропусков. На том же коде исходные `make monitoring` (дважды) и `make stop` выполнены успешно без переобучения модели. Доставка в Telegram на текущем коде не повторялась.
 
 ## Ограничения
 
@@ -492,5 +528,5 @@ PSI 0,1 — распространённая граница заметного �
 - S3 искажает один признак одним способом; связь PSI и F1 на другие изменения не переносится. Отбор S2 по целевой переменной меняет и распределения признаков.
 - Порог F1 0,53 обоснован на одной Current; на выборках около 3 600 строк возможны срабатывания без искажений.
 - Fairness оценивается только по полу, групповыми метриками без статистических тестов; результаты не доказывают справедливость модели.
-- Контейнерные испытания выполнены в испытательных конфигурациях Compose. Исходные `make monitoring`, повторный `make monitoring` и `make stop` на текущем коде не выполнялись: на ревизии `8a71e8d` они пройдены только в адаптированной конфигурации, а рецепт `make monitoring` затем изменён. Доставка в Telegram на текущем коде не повторялась; скриншота `/alerts` в состоянии Firing и снимков экрана браузерного прогона ревизии `1cf72a8` в репозитории нет.
+- Контейнерные испытания выполнены в испытательных средах. Исходные `make monitoring` и `make stop` на текущем коде выполнены с дополнительным защитным файлом Compose и образом экспортёра, собранным без сети из проверенных зависимостей; запуск полностью неизменённого `docker-compose.yml` и сборка исходным `exporter.Dockerfile` с загрузкой из PyPI не испытывались. Доставка в Telegram на текущем коде не повторялась.
 - F1 требует истинных меток, которые в реальном процессе появляются с задержкой; мониторинг — учебная симуляция на размеченных выборках. Модель не проверена для реальных кредитных решений.

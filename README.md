@@ -107,9 +107,9 @@ flowchart LR
     ├── experiment_results.md  таблица соответствия, результаты, пороги, выводы
     ├── incident_response.md   реагирование на события мониторинга
     ├── demo_script.md         сценарий демонстрации, вопросы и ответы
-    ├── images/                графики и скриншоты отчётов Evidently
+    ├── images/                графики, скриншоты Evidently, Prometheus и Alertmanager
     ├── evidence/issue-6/      скриншоты испытаний Prometheus, Alertmanager и Telegram
-    └── evidence/issue-7/      выписки из отчётов испытаний ревизий 8a71e8d и 1cf72a8
+    └── evidence/issue-7/      выписки из отчётов испытаний ревизий 8a71e8d, 1cf72a8, 6a96b3a
 ```
 
 | Каталог или файл | Содержимое | Хранение |
@@ -369,9 +369,9 @@ labels = model.predict(data)                          # proba >= порога и
 | [docs/experiment_results.md](docs/experiment_results.md) | Таблица соответствия требованиям задания, воспроизводимость, датасет, выборки, CV, порог, метрики, сценарии, Evidently, fairness, F1 от PSI, обоснование порогов, сквозная проверка, выводы и ограничения |
 | [docs/incident_response.md](docs/incident_response.md) | Действия при Data Drift, Target Drift, снижении F1, недоступности метрик и изменении fairness |
 | [docs/demo_script.md](docs/demo_script.md) | Подготовка и ход демонстрации, время срабатывания алертов, вопросы и ответы |
-| [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently |
+| [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently; скриншоты Prometheus и Alertmanager текущего кода при S3: цели up, `ModelF1Degradation` в Firing |
 | [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга 02.12.2026, включая FIRING и RESOLVED обоих алертов в Telegram |
-| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d` и `1cf72a8` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы |
+| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d`, `1cf72a8` и `6a96b3a` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы, исходные `make monitoring` и `make stop` |
 
 ## Ограничения
 
@@ -383,4 +383,4 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
-- Текущий код испытан в контейнерах: `make all` и `make test` (388 тестов без пропусков), сервисы мониторинга в испытательной конфигурации Compose (S0 → S3 → S0, недоступность экспортёра, веб-интерфейсы). Исходные `make monitoring` и `make stop` на нём не выполнялись: эти команды запускались только на ревизии `8a71e8d` в адаптированной испытательной конфигурации, рецепт `make monitoring` затем изменён. Доставка в Telegram подтверждена испытаниями 02.12.2026 и `8a71e8d` и на текущем коде не повторялась ([experiment_results.md](docs/experiment_results.md#испытания-ревизии-1cf72a8)).
+- Текущий код испытан в контейнерах: `make all` и `make test` (388 тестов без пропусков), сервисы мониторинга (S0 → S3 → S0, недоступность экспортёра, веб-интерфейсы), исходные `make monitoring` (дважды) и `make stop`. Сервисы запускались в изолированной сети с дополнительным защитным файлом Compose, образ экспортёра собирался без сети; запуск полностью неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Доставка в Telegram подтверждена испытаниями 02.12.2026 и `8a71e8d` и на текущем коде не повторялась ([experiment_results.md](docs/experiment_results.md#испытание-исходных-команд-мониторинга)).

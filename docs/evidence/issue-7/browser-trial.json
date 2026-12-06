@@ -49,7 +49,7 @@
     "PASS": 23
   },
   "limitations": [
-    "Снимки экрана (3 файла) в репозиторий не добавлены; их содержание в отчёте не описано",
+    "Содержание снимков экрана (3 файла) в отчёте не описано; после визуальной проверки они добавлены в docs/images: prometheus_targets_up.png, prometheus_alerts_s3_firing.png, alertmanager_s3_alert.png",
     "make monitoring, повторный make monitoring, make stop, остановка экспортёра, повторный запуск сервисов, доставка в Telegram и pytest не выполнялись (NOT_RUN)",
     "Значения F1, время срабатывания алертов и журналы в отчёт не включены"
   ]
