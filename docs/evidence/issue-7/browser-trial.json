@@ -1,0 +1,56 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "1cf72a8d4d0de712039fab34ae942393e39c04a6",
+  "tree": "b682d82bdd6e5f0765999f3d3233b8efb2e8835d",
+  "scope": "Prometheus, Alertmanager и экспортёр в контейнерах и браузер в отдельном контейнере: веб-интерфейсы, S0 → S3 → S0, сохранение снимков экрана",
+  "configuration": "Испытательная конфигурация Compose: изолированная сеть контейнеров без внешнего доступа, без реквизитов Telegram; не равнозначна запуску исходного docker-compose.yml командой make monitoring",
+  "results": {
+    "artifact-integrity": "PASS",
+    "baseline-s0": "PASS",
+    "browser-cleanup": "PASS",
+    "browser-container-policy": "PASS",
+    "browser-image": "PASS",
+    "compose-cleanup": "PASS",
+    "compose-config": "PASS",
+    "compose-down": "PASS",
+    "compose-repeat": "NOT_RUN",
+    "compose-up": "PASS",
+    "container-policy": "PASS",
+    "degradation-s3": "PASS",
+    "exporter-restarted": "NOT_RUN",
+    "exporter-stopped": "NOT_RUN",
+    "image-identity": "PASS",
+    "input-staging": "PASS",
+    "make-monitoring": "NOT_RUN",
+    "make-monitoring-repeat": "NOT_RUN",
+    "make-stop": "NOT_RUN",
+    "offline-build": "PASS",
+    "private-network": "PASS",
+    "pytest": "NOT_RUN",
+    "recovery-s0": "PASS",
+    "resource-policy": "PASS",
+    "rootless-runtime": "PASS",
+    "runtime-cleanup": "PASS",
+    "screenshot-save": "PASS",
+    "source-integrity": "PASS",
+    "telegram-delivery": "NOT_RUN",
+    "volumes-retained": "PASS",
+    "web-ui": "PASS"
+  },
+  "metrics": {
+    "browser": {
+      "bytes": 145747,
+      "screenshots": 3
+    }
+  },
+  "summary": {
+    "NOT_RUN": 8,
+    "PASS": 23
+  },
+  "limitations": [
+    "Снимки экрана (3 файла) в репозиторий не добавлены; их содержание в отчёте не описано",
+    "make monitoring, повторный make monitoring, make stop, остановка экспортёра, повторный запуск сервисов, доставка в Telegram и pytest не выполнялись (NOT_RUN)",
+    "Значения F1, время срабатывания алертов и журналы в отчёт не включены"
+  ]
+}

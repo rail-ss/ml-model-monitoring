@@ -1,0 +1,52 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "1cf72a8d4d0de712039fab34ae942393e39c04a6",
+  "tree": "b682d82bdd6e5f0765999f3d3233b8efb2e8835d",
+  "scope": "pytest на ранее сформированных результатах make all, отдельный прогон tests/test_makefile.py и make test с локальными promtool и amtool",
+  "configuration": "Контейнер без доступа к сети; исходные Makefile и тесты ревизии",
+  "results": {
+    "artifact-integrity": "PASS",
+    "artifact-reuse": "PASS",
+    "compose-config": "NOT_RUN",
+    "container-policy": "PASS",
+    "image-identity": "PASS",
+    "make-monitoring": "NOT_RUN",
+    "make-test": "PASS",
+    "makefile-recheck": "PASS",
+    "negative-prometheus": "PASS",
+    "offline-venv": "PASS",
+    "rootless-runtime": "PASS",
+    "runtime-cleanup": "PASS",
+    "source-integrity": "PASS",
+    "telegram-delivery": "NOT_RUN",
+    "tool-versions": "PASS",
+    "web-ui": "NOT_RUN"
+  },
+  "metrics": {
+    "makefile-targeted": {
+      "errors": 0,
+      "failed": 0,
+      "passed": 24,
+      "skipped": 0,
+      "xfailed": 0,
+      "xpassed": 0
+    },
+    "pytest": {
+      "errors": 0,
+      "failed": 0,
+      "passed": 388,
+      "skipped": 0,
+      "xfailed": 0,
+      "xpassed": 0
+    }
+  },
+  "summary": {
+    "NOT_RUN": 4,
+    "PASS": 12
+  },
+  "limitations": [
+    "Командная строка, значения метрик модели и журналы в отчёт не включены",
+    "Docker Compose, make monitoring, доставка в Telegram и веб-интерфейсы не проверялись (NOT_RUN)"
+  ]
+}

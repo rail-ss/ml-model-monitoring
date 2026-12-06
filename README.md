@@ -109,7 +109,7 @@ flowchart LR
     ├── demo_script.md         сценарий демонстрации, вопросы и ответы
     ├── images/                графики и скриншоты отчётов Evidently
     ├── evidence/issue-6/      скриншоты испытаний Prometheus, Alertmanager и Telegram
-    └── evidence/issue-7/      выписки из отчётов испытаний ревизии 8a71e8d
+    └── evidence/issue-7/      выписки из отчётов испытаний ревизий 8a71e8d и 1cf72a8
 ```
 
 | Каталог или файл | Содержимое | Хранение |
@@ -370,8 +370,8 @@ labels = model.predict(data)                          # proba >= порога и
 | [docs/incident_response.md](docs/incident_response.md) | Действия при Data Drift, Target Drift, снижении F1, недоступности метрик и изменении fairness |
 | [docs/demo_script.md](docs/demo_script.md) | Подготовка и ход демонстрации, время срабатывания алертов, вопросы и ответы |
 | [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently |
-| [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга |
-| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов контейнерного и офлайн-испытания ревизии `8a71e8d` со статусами проверок |
+| [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга 02.12.2026, включая FIRING и RESOLVED обоих алертов в Telegram |
+| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d` и `1cf72a8` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы |
 
 ## Ограничения
 
@@ -383,4 +383,4 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
-- Контейнерное испытание с командами Makefile и доставкой в Telegram выполнено на ревизии `8a71e8d` в адаптированной испытательной конфигурации; веб-интерфейсы Prometheus и Alertmanager в браузере не проверялись. Изменённые после него `make monitoring` и `make check-monitoring-config` в контейнерах ещё не испытаны ([experiment_results.md](docs/experiment_results.md#испытание-ревизии-8a71e8d-с-makefile)).
+- Текущий код испытан в контейнерах: `make all` и `make test` (388 тестов без пропусков), сервисы мониторинга в испытательной конфигурации Compose (S0 → S3 → S0, недоступность экспортёра, веб-интерфейсы). Исходные `make monitoring` и `make stop` на нём не выполнялись: эти команды запускались только на ревизии `8a71e8d` в адаптированной испытательной конфигурации, рецепт `make monitoring` затем изменён. Доставка в Telegram подтверждена испытаниями 02.12.2026 и `8a71e8d` и на текущем коде не повторялась ([experiment_results.md](docs/experiment_results.md#испытания-ревизии-1cf72a8)).

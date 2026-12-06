@@ -1,0 +1,46 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "1cf72a8d4d0de712039fab34ae942393e39c04a6",
+  "tree": "b682d82bdd6e5f0765999f3d3233b8efb2e8835d",
+  "scope": "Сборка образа экспортёра без сети; Prometheus, Alertmanager и экспортёр в контейнерах: S0 → S3 → S0, остановка и запуск экспортёра, повторный запуск сервисов, остановка с сохранением томов",
+  "configuration": "Испытательная конфигурация Compose: изолированная сеть контейнеров без внешнего доступа, без реквизитов Telegram; не равнозначна запуску исходного docker-compose.yml командой make monitoring",
+  "results": {
+    "artifact-integrity": "PASS",
+    "baseline-s0": "PASS",
+    "compose-cleanup": "PASS",
+    "compose-config": "PASS",
+    "compose-down": "PASS",
+    "compose-repeat": "PASS",
+    "compose-up": "PASS",
+    "container-policy": "PASS",
+    "degradation-s3": "PASS",
+    "exporter-restarted": "PASS",
+    "exporter-stopped": "PASS",
+    "image-identity": "PASS",
+    "input-staging": "PASS",
+    "make-monitoring": "NOT_RUN",
+    "make-monitoring-repeat": "NOT_RUN",
+    "make-stop": "NOT_RUN",
+    "offline-build": "PASS",
+    "private-network": "PASS",
+    "pytest": "NOT_RUN",
+    "recovery-s0": "PASS",
+    "resource-policy": "PASS",
+    "rootless-runtime": "PASS",
+    "runtime-cleanup": "PASS",
+    "source-integrity": "PASS",
+    "telegram-delivery": "NOT_RUN",
+    "volumes-retained": "PASS",
+    "web-ui": "NOT_RUN"
+  },
+  "summary": {
+    "NOT_RUN": 6,
+    "PASS": 21
+  },
+  "limitations": [
+    "make monitoring, повторный make monitoring и make stop не выполнялись (NOT_RUN)",
+    "Доставка в Telegram, веб-интерфейсы и pytest не проверялись (NOT_RUN)",
+    "Значения F1, время срабатывания алертов и журналы в отчёт не включены"
+  ]
+}
