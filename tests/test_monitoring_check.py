@@ -3,7 +3,9 @@
 Сервер имитирует ответы Prometheus, Alertmanager и экспортёра; Docker и реальные сервисы
 не используются. Проверяются общий срок ожидания, тайм-аут зависшего запроса,
 недоступность сервиса, штатное завершение ожидания, строгая проверка ответов API и метрик
-экспортёра и согласованность экспортёра и Prometheus в одной попытке.
+экспортёра, согласованность экспортёра и Prometheus и готовность сервисов в каждой попытке,
+сопоставление экземпляров алерта Prometheus и Alertmanager и прерывание медленного ответа
+при HTTP/1.0 и Connection: close.
 """
 
 import json
@@ -28,6 +30,10 @@ HANG = object()
 # чтения успевает, а весь ответ растягивается на десятки секунд.
 TRICKLE_HEADERS = object()
 TRICKLE_BODY = object()
+# Медленное тело, после которого сокет передаётся объекту ответа http.client.
+TRICKLE_HTTP10 = object()
+TRICKLE_CLOSE = object()
+TRICKLE = (TRICKLE_HEADERS, TRICKLE_BODY, TRICKLE_HTTP10, TRICKLE_CLOSE)
 
 
 class Delayed:
@@ -41,9 +47,9 @@ def _success(data):
     return {"status": "success", "data": data}
 
 
-def exposition(scenario="S0", f1="0.5524", threshold="0.53"):
+def exposition(scenario="S0", f1="0.5524", threshold="0.53", intensity="50"):
     """/metrics экспортёра в формате prometheus_client: HELP, TYPE и по одному ряду."""
-    intensity = "50" if scenario == "S3" else ""
+    intensity = intensity if scenario == "S3" else ""
     lines = {**METRICS,
              "ml_model_f1_score": f'ml_model_f1_score{{intensity="{intensity}",scenario="{scenario}"}} {f1}',
              "ml_model_f1_threshold": f"ml_model_f1_threshold {threshold}"}
@@ -113,8 +119,8 @@ class FakeStack:
                 if response is HANG:
                     stack.release.wait(30)
                     return
-                if response in (TRICKLE_HEADERS, TRICKLE_BODY):
-                    self._trickle(response is TRICKLE_HEADERS)
+                if any(response is mode for mode in TRICKLE):
+                    self._trickle(response)
                     return
                 status, body = response
                 payload = body if isinstance(body, str) else json.dumps(body)
@@ -123,12 +129,15 @@ class FakeStack:
                 self.end_headers()
                 self.wfile.write(payload.encode())
 
-            def _trickle(self, headers):
-                if headers:
+            def _trickle(self, mode):
+                if mode is TRICKLE_HEADERS:
                     fast = b"HTTP/1.1 200 OK\r\n"
                     slow = b"X-Slow: " + b"x" * 200 + b"\r\nContent-Length: 0\r\n\r\n"
                 else:
-                    fast = b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n"
+                    fast = {TRICKLE_BODY: b"HTTP/1.1 200 OK\r\n",
+                            TRICKLE_HTTP10: b"HTTP/1.0 200 OK\r\n",
+                            TRICKLE_CLOSE: b"HTTP/1.1 200 OK\r\nConnection: close\r\n"}[mode]
+                    fast += b"Content-Length: 200\r\n\r\n"
                     slow = b"y" * 200
                 try:
                     self.wfile.write(fast)
@@ -232,7 +241,8 @@ def test_unavailable_service_fails_after_deadline(capsys):
     err = capsys.readouterr().err
     assert code == 1
     assert 0.9 <= elapsed < 4
-    assert "проверка «Prometheus готов» не пройдена" in err and "недоступен" in err
+    assert "проверка «сервисы готовы, Prometheus принял текущие значения экспортёра» не пройдена" \
+        in err and "/-/ready: недоступен" in err
 
 
 @pytest.mark.parametrize("missing", ["ml_model_f1_score", "ml_model_f1_reference"])
@@ -509,7 +519,10 @@ def test_alertmanager_request_includes_suppressed_alerts(stack):
     'ml_model_f1_score{intensity="",scenario="S0"} 0x1p-1',
     'ml_model_f1_score{intensity="",scenario="S9"} 0.5524',
     'ml_model_f1_score{intensity="",scenario="S3"} 0.5083',
-    'ml_model_f1_score{intensity="55",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="101",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="050",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="5.5",scenario="S3"} 0.5083',
+    'ml_model_f1_score{intensity="-5",scenario="S3"} 0.5083',
     'ml_model_f1_score{intensity="50",scenario="S0"} 0.5524',
     'ml_model_f1_score{scenario="S0"} 0.5524',
     'ml_model_f1_score{intensity="",scenario="S0",extra="1"} 0.5524',
@@ -814,6 +827,24 @@ def test_result_after_deadline_is_not_accepted():
         monitoring_check.wait(deadline, late, "проверка")
 
 
+def test_attempt_cut_by_deadline_keeps_previous_reason():
+    """Тайм-аут запроса, начатого с остатком срока в доли секунды, не скрывает причину."""
+    deadline = monitoring_check.Deadline(0.3)
+    attempts = []
+
+    def step(d):
+        attempts.append(d.remaining())
+        if len(attempts) == 1:
+            raise monitoring_check.CheckError('цель job="model" не опрашивается')
+        time.sleep(d.remaining() + 0.01)
+        raise monitoring_check.CheckError("http://exporter/metrics: ответ не получен за 0.0 с")
+
+    with pytest.raises(monitoring_check.CheckError) as error:
+        monitoring_check.wait(deadline, step, "проверка")
+    assert len(attempts) >= 2
+    assert "не опрашивается" in str(error.value) and "ответ не получен" not in str(error.value)
+
+
 @pytest.mark.parametrize("option", ["--timeout", "--request-timeout"])
 @pytest.mark.parametrize("value", ["inf", "nan", "0", "-1"])
 def test_only_finite_positive_timeouts(capsys, option, value):
@@ -831,3 +862,331 @@ def test_aborted_workers_do_not_accumulate(stack, capsys):
     while _workers() and time.monotonic() < finished:
         time.sleep(0.05)
     assert _workers() == []
+
+
+# --- Готовность сервисов в каждой попытке ready ---------------------------------------------------
+
+def _stale_s3_then(change):
+    """Ответы S0, в которых первая попытка видит в Prometheus прежний ряд S3.
+
+    Сразу после этой незасчитанной попытки change(responses) меняет состояние стека, поэтому
+    следующая попытка видит уже согласованный F1 S0 и изменённое состояние.
+    """
+    responses = stack_responses()
+    polls = []
+
+    def prometheus_query(query):
+        if "ml_model_f1_score" not in query:
+            return 200, vector(threshold_sample())
+        polls.append(query)
+        if len(polls) == 1:
+            change(responses)
+            return 200, vector(score_sample("S3", "0.5083"))
+        return 200, vector(score_sample())
+
+    responses["/api/v1/query"] = prometheus_query
+    return responses, polls
+
+
+def _rules_error(responses):
+    responses["/api/v1/rules"] = (200, _success({"groups": [{"rules": [
+        {"name": name, "health": "err", "lastError": "evaluation failed"}
+        for name in monitoring_check.EXPECTED_ALERTS]}]}))
+
+
+def _ready_unavailable(responses):
+    responses["/-/ready"] = (503, "Service Unavailable")
+
+
+def _exporter_lost_metrics(responses):
+    responses["/metrics"] = (200, "".join(f"{line}\n" for name, line in METRICS.items()
+                                          if name != "ml_model_f1_score"))
+
+
+@pytest.mark.parametrize("change, message", [
+    (_ready_unavailable, "/-/ready: HTTP 503"),
+    (_rules_error, "правила ещё не вычислены или с ошибкой: ModelF1Degradation: err"),
+    (_target_down, "не опрашивается"),
+    (_exporter_lost_metrics, "не опубликованы метрики: ml_model_f1_score"),
+], ids=["ready-503", "rule-error", "target-down", "exporter-metrics"])
+def test_healthy_rechecks_readiness_after_stale_attempt(stack, capsys, change, message):
+    """Отказ, возникший во время ожидания актуального F1, не даёт ложной нормы.
+
+    Прежняя версия проверяла готовность только до ожидания F1: после попытки с прежним
+    рядом S3 Alertmanager отвечал 503, правило переходило в health = err, а команда
+    выводила «Норма подтверждена» и завершалась с кодом 0.
+    """
+    responses, polls = _stale_s3_then(change)
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", "--healthy", timeout="1")
+    out, err = capsys.readouterr()
+    assert code == 1
+    assert len(polls) == 1
+    assert message in err
+    assert "Норма подтверждена" not in out
+
+
+def test_alertmanager_failure_during_wait_is_detected(stack, capsys):
+    """Отказ именно Alertmanager: его /-/ready проверяется в каждой попытке."""
+    alertmanager = stack(stack_responses())
+    responses, polls = _stale_s3_then(
+        lambda _: alertmanager.responses.update({"/-/ready": (503, "Service Unavailable")}))
+    prometheus = stack(responses)
+    args = ["ready", "--scenario", "S0", "--healthy", "--timeout", "1", "--request-timeout", "0.5",
+            "--prometheus-url", prometheus.url, "--alertmanager-url", alertmanager.url,
+            "--exporter-url", prometheus.url]
+    assert monitoring_check.main(args) == 1
+    out, err = capsys.readouterr()
+    assert f"{alertmanager.url}/-/ready: HTTP 503" in err and "Норма подтверждена" not in out
+    # После восстановления Alertmanager норма подтверждается новой полной попыткой.
+    alertmanager.responses["/-/ready"] = (200, "Ready.")
+    assert monitoring_check.main(args) == 0
+    assert "Норма подтверждена" in capsys.readouterr().out
+
+
+def test_transient_failure_does_not_block_later_success(stack, capsys):
+    """Временный отказ правила не мешает подтверждению после восстановления."""
+    responses = stack_responses()
+    healthy_rules = responses["/api/v1/rules"]
+    polls = []
+
+    def rules(query):
+        polls.append(query)
+        if len(polls) < 3:
+            return 200, _success({"groups": [{"rules": [
+                {"name": name, "health": "err"} for name in monitoring_check.EXPECTED_ALERTS]}]})
+        return healthy_rules
+
+    responses["/api/v1/rules"] = rules
+    code, _ = run("ready", stack(responses).url, "--scenario", "S0", "--healthy")
+    assert code == 0, capsys.readouterr().err
+    assert len(polls) == 3
+    out = capsys.readouterr().out
+    assert out.count("Норма подтверждена") == 1 and "health = ok" in out
+
+
+def test_ready_output_reports_one_complete_attempt(stack, capsys):
+    """Вывод содержит все проверенные условия одной засчитанной попытки."""
+    fake = stack()
+    code, _ = run("ready", fake.url, "--scenario", "S0")
+    out = capsys.readouterr().out
+    assert code == 0
+    for line in ("Prometheus", "Alertmanager"):
+        assert out.count(f"{line} {fake.url}/-/ready — готов") == 1
+    assert out.count('цель job="model" — up') == 1 and out.count("health = ok") == 1
+    assert fake.calls[-1] == "/api/v1/alerts"
+
+
+# --- Сопоставление экземпляров алерта ---------------------------------------------------------------
+
+def degradation(intensity="50", scenario="S3", state="firing", **labels):
+    """Экземпляр ModelF1Degradation с метками, которые формирует правило Prometheus."""
+    alert_labels = {"alertname": "ModelF1Degradation", "instance": "model-exporter:8000",
+                    "job": "model", "severity": "critical", "scenario": scenario,
+                    **({"intensity": intensity} if intensity else {}), **labels}
+    return {"labels": alert_labels, "state": state}
+
+
+def in_alertmanager(alert, state="active"):
+    """Тот же экземпляр в /api/v2/alerts Alertmanager."""
+    return {"labels": dict(alert["labels"]), "status": {"state": state}}
+
+
+def run_alert(fake, state, *extra, timeout="0.5"):
+    return run("alert", fake.url, "ModelF1Degradation", "--state", state, *extra,
+               timeout=timeout)[0]
+
+
+def test_firing_requires_same_instance_in_alertmanager(stack, capsys):
+    """Firing S3 70% в Prometheus не подтверждается активным в Alertmanager S3 50%.
+
+    Прежняя версия сравнивала только имя и сценарий и завершалась с кодом 0.
+    """
+    firing70 = degradation("70")
+    fake = stack(stack_responses(alerts=[firing70],
+                                 alertmanager=[in_alertmanager(degradation("50"))]))
+    assert run_alert(fake, "firing", "--scenario", "S3") == 1
+    err = capsys.readouterr().err
+    assert "Prometheus — firing (S3, 70%), Alertmanager — активен (S3, 50%)" in err
+    assert "активен другой экземпляр" in err
+    fake.responses = stack_responses(alerts=[firing70], alertmanager=[in_alertmanager(firing70)])
+    assert run_alert(fake, "firing", "--scenario", "S3") == 0
+    assert "Prometheus — firing (S3, 70%), Alertmanager — активен (S3, 70%)" in capsys.readouterr().out
+
+
+def test_firing_waits_for_new_s3_level_in_alertmanager(stack, capsys):
+    """Переход S3 50% → 70%: успех только после того, как Alertmanager получил экземпляр 70%."""
+    firing50, firing70 = degradation("50"), degradation("70")
+    responses = stack_responses(alerts=[firing70])
+    polls = []
+
+    def alertmanager(query):
+        polls.append(query)
+        current = [in_alertmanager(firing50)]
+        if len(polls) >= 3:
+            current.append(in_alertmanager(firing70))
+        return 200, current
+
+    responses["/api/v2/alerts"] = alertmanager
+    code, _ = run("alert", stack(responses).url, "ModelF1Degradation", "--state", "firing",
+                  "--scenario", "S3")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(polls) == 3
+    assert "активен другой экземпляр" in out and "активен (S3, 50%), активен (S3, 70%)" in out
+
+
+@pytest.mark.parametrize("prometheus, alertmanager", [
+    # Отличие в метке, не выводимой в сообщении, тоже означает другой экземпляр.
+    (degradation("70"), in_alertmanager(degradation("70", instance="other:8000"))),
+    # Сценарий S0–S2: у экземпляра Prometheus нет intensity, в Alertmanager — S3.
+    (degradation("", "S1"), in_alertmanager(degradation("50"))),
+    # Тот же экземпляр подавлен, активен только другой.
+    (degradation("70"), [in_alertmanager(degradation("70"), "suppressed"),
+                         in_alertmanager(degradation("50"))]),
+    # Тот же экземпляр в Pending в Prometheus — уведомления ещё нет.
+    (degradation("70", state="pending"), in_alertmanager(degradation("70"))),
+], ids=["other-instance", "other-scenario", "same-suppressed", "pending"])
+def test_firing_not_confirmed_for_different_instance(stack, capsys, prometheus, alertmanager):
+    alertmanager = alertmanager if isinstance(alertmanager, list) else [alertmanager]
+    fake = stack(stack_responses(alerts=[prometheus], alertmanager=alertmanager))
+    assert run_alert(fake, "firing") == 1
+    assert "не пройдена" in capsys.readouterr().err
+
+
+def test_firing_confirmed_for_metrics_unavailable(stack, capsys):
+    """Экземпляр без scenario (ModelMetricsUnavailable) сопоставляется по своим меткам."""
+    unavailable = {"labels": {"alertname": "ModelMetricsUnavailable", "job": "model",
+                              "severity": "warning"}, "state": "firing"}
+    fake = stack(stack_responses(alerts=[unavailable], alertmanager=[in_alertmanager(unavailable)]))
+    code, _ = run("alert", fake.url, "ModelMetricsUnavailable", "--state", "firing", timeout="0.5")
+    assert code == 0
+    assert "Prometheus — firing, Alertmanager — активен" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prometheus, alertmanager, expected", [
+    # Алерт другого сценария не мешает завершению S3.
+    ([degradation("", "S0")], [in_alertmanager(degradation("", "S0"))], 0),
+    # Любой экземпляр S3 — и другого уровня — означает, что S3 не завершён.
+    ([degradation("70", state="pending")], [], 1),
+    ([], [in_alertmanager(degradation("50"))], 1),
+    ([], [in_alertmanager(degradation("50"), "suppressed")], 1),
+    ([], [in_alertmanager(degradation("50"), "unprocessed")], 1),
+], ids=["other-scenario", "pending-other-level", "am-other-level", "suppressed", "unprocessed"])
+def test_inactive_with_scenario(stack, capsys, prometheus, alertmanager, expected):
+    fake = stack(stack_responses(alerts=prometheus, alertmanager=alertmanager))
+    assert run_alert(fake, "inactive", "--scenario", "S3") == expected
+
+
+@pytest.mark.parametrize("state, alerts, alertmanager", [
+    ("inactive", [], []),
+    ("firing", [degradation("50")], [in_alertmanager(degradation("50"))]),
+])
+def test_alert_requires_evaluated_rules(stack, capsys, state, alerts, alertmanager):
+    """При ошибке правила Prometheus не обновляет его алерты: ни завершение, ни Firing."""
+    responses = stack_responses(alerts=alerts, alertmanager=alertmanager)
+    _rules_error(responses)
+    assert run_alert(stack(responses), state) == 1
+    assert "правила ещё не вычислены или с ошибкой" in capsys.readouterr().err
+
+
+# --- Прерывание медленного ответа при HTTP/1.0 и Connection: close ----------------------------------
+
+class TrickleServer:
+    """Сервер, который отдаёт заголовки head и затем тело по байту каждые 0,05 с.
+
+    Фиксирует число отправленных байтов и момент, когда клиент закрыл соединение.
+    """
+
+    def __init__(self, head):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}/metrics"
+        self.head, self.sent, self.closed = head, 0, threading.Event()
+        self.stop = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        connection, _ = self.listener.accept()
+        with connection:
+            connection.recv(4096)
+            try:
+                connection.sendall(self.head)
+                while not self.stop.wait(0.05) and self.sent < 400:
+                    connection.sendall(b"y")
+                    self.sent += 1
+            except OSError:
+                self.closed.set()
+
+    def close(self):
+        self.stop.set()
+        self.listener.close()
+
+
+@pytest.mark.parametrize("head", [
+    b"HTTP/1.0 200 OK\r\nContent-Length: 400\r\n\r\n",
+    b"HTTP/1.0 200 OK\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 400\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n",
+], ids=["http10", "http10-until-eof", "connection-close", "keep-alive"])
+def test_timeout_stops_reading_slow_body(head):
+    """По тайм-ауту чтение тела прекращается и сокет закрывается.
+
+    При HTTP/1.0 и Connection: close http.client передаёт сокет объекту ответа, и прежняя
+    версия, закрывая только соединение, оставляла рабочий поток читать тело дальше.
+    """
+    server = TrickleServer(head)
+    try:
+        started = time.monotonic()
+        with pytest.raises(monitoring_check.CheckError, match="ответ не получен за 0.5 с"):
+            monitoring_check.http_get(server.url, 0.5)
+        # Срок 0,5 с и ожидание потока 0,1 с; запас на планирование процессов.
+        assert time.monotonic() - started < 1.5
+        assert server.closed.wait(2), "клиент не закрыл соединение после тайм-аута"
+        finished = time.monotonic() + 1
+        while _workers() and time.monotonic() < finished:
+            time.sleep(0.02)
+        assert _workers() == []
+        assert server.sent < 100
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("version", ["HTTP/1.0", "HTTP/1.1 close"])
+def test_ready_with_slow_http10_body_is_bounded(stack, capsys, version):
+    """Медленное тело ответа HTTP/1.0 или с Connection: close в составе ready."""
+    responses = stack_responses()
+    responses["/metrics"] = (TRICKLE_HTTP10 if version == "HTTP/1.0" else TRICKLE_CLOSE)
+    code, elapsed = run("ready", stack(responses).url, timeout="1.5", request_timeout="0.5")
+    assert code == 1
+    assert elapsed < 3
+    assert "ответ не получен за" in capsys.readouterr().err
+    finished = time.monotonic() + 1
+    while _workers() and time.monotonic() < finished:
+        time.sleep(0.02)
+    assert _workers() == []
+
+
+# --- Интенсивность S3 по контракту экспортёра ----------------------------------------------------------
+
+@pytest.mark.parametrize("intensity", ["0", "25", "55", "100"])
+def test_ready_accepts_integer_s3_intensity(stack, capsys, intensity):
+    """Основной S3 с --corruption-rate 0.25 публикуется с intensity="25" — это не ошибка."""
+    responses = stack_responses(scenario="S3", f1="0.5083")
+    responses["/metrics"] = (200, exposition("S3", "0.5083", intensity=intensity))
+    responses["/api/v1/query"] = lambda query: (200, vector(
+        score_sample("S3", "0.5083", intensity=intensity) if "ml_model_f1_score" in query
+        else threshold_sample()))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S3")
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert f"(сценарий S3, интенсивность {intensity}%)" in out
+
+
+@pytest.mark.parametrize("intensity", ["101", "025", "25.0", "-1", " 25", "1e1"])
+def test_ready_rejects_non_canonical_s3_intensity_in_prometheus(stack, capsys, intensity):
+    responses = stack_responses(scenario="S3", f1="0.5083")
+    responses["/api/v1/query"] = lambda query: (200, vector(
+        score_sample("S3", "0.5083", intensity=intensity) if "ml_model_f1_score" in query
+        else threshold_sample()))
+    code, _ = run("ready", stack(responses).url, "--scenario", "S3", timeout="0.5")
+    assert code == 1
+    assert f"интенсивность {intensity!r} недопустима для сценария S3" in capsys.readouterr().err

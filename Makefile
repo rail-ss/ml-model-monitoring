@@ -86,8 +86,8 @@ dataset:
 
 all: check-venv
 	@$(MAKE) dataset
-	$(call stage,1–2/8,Подготовка данных и выборки Train/Reference/Current,src.prepare_data)
-	$(call stage,3–4/8,Кросс-валидация; обучение CatBoost; порог и метрики Reference,src.train)
+	$(call stage,2/8,Подготовка данных и выборки Train/Reference/Current,src.prepare_data)
+	$(call stage,3/8,Кросс-валидация; обучение CatBoost; порог и метрики Reference,src.train)
 	$(call stage,4/8,Проверка сохранённой модели на Reference,src.verify_model)
 	$(call stage,5/8,Сценарии S0–S3,src.generate_drift)
 	$(call stage,6/8,Мониторинг дрейфа Evidently,src.monitor_drift)
@@ -96,10 +96,10 @@ all: check-venv
 	@printf '\nПолный цикл завершён: все 8 этапов выполнены без ошибок. Результаты — data/processed/, models/, reports/.\n'
 
 data: check-venv dataset
-	$(call stage,1–2/8,Подготовка данных и выборки Train/Reference/Current,src.prepare_data)
+	$(call stage,2/8,Подготовка данных и выборки Train/Reference/Current,src.prepare_data)
 
 train: check-venv
-	$(call stage,3–4/8,Кросс-валидация; обучение CatBoost; порог и метрики Reference,src.train)
+	$(call stage,3/8,Кросс-валидация; обучение CatBoost; порог и метрики Reference,src.train)
 
 verify: check-venv
 	$(call stage,4/8,Проверка сохранённой модели на Reference,src.verify_model)

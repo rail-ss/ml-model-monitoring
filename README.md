@@ -151,7 +151,7 @@ make monitoring   # Prometheus, Alertmanager, экспортёр; ожидани
 .venv/bin/python -m src.monitoring_check ready --scenario S0 --healthy
 ```
 
-`make monitoring` завершается строкой «Мониторинг запущен»: цель `model` в состоянии up, правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены, Prometheus принял F1 = 0.5524 (сценарий S0) и порог 0.5300 — те же значения, что публикует экспортёр. `ready --healthy` дожидается нормы — F1 не ниже порога и ни одного алерта проекта в Pending или Firing — и печатает «Норма подтверждена». F1, порог, алерты и решение о норме берутся из одной попытки, в которой значения экспортёра и Prometheus совпали; при расхождении, например сразу после переключения сценария, попытка повторяется.
+`make monitoring` завершается строкой «Мониторинг запущен»: цель `model` в состоянии up, правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены, Prometheus принял F1 = 0.5524 (сценарий S0) и порог 0.5300 — те же значения, что публикует экспортёр. `ready --healthy` дожидается нормы — F1 не ниже порога и ни одного алерта проекта в Pending или Firing — и печатает «Норма подтверждена». Каждая попытка заново проверяет все условия — готовность Prometheus и Alertmanager, метрики экспортёра, цель, правила и совпадение значений экспортёра и Prometheus; F1, порог, алерты и решение о норме берутся из попытки, в которой выполнены все условия. При невыполнении любого, например сразу после переключения сценария или при отказе Alertmanager во время ожидания, попытка повторяется целиком.
 
 **4. Деградация S3 и FIRING.**
 
@@ -160,7 +160,7 @@ make switch SCENARIO=S3
 .venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing --scenario S3   # до 3 мин
 ```
 
-Команда завершается, когда алерт сценария S3 находится в Firing в Prometheus и активен в Alertmanager, обычно через 50–70 с; затем в Telegram приходит `[FIRING] Сработал алерт: ModelF1Degradation`. Переходите к этапу 5 только после этого сообщения. Если срок истёк, команда завершается с ненулевым кодом, сценарий остаётся S3 — причину ищите по [incident_response.md](docs/incident_response.md#недоступность-метрик-modelmetricsunavailable).
+Команда завершается, когда экземпляр алерта сценария S3 находится в Firing в Prometheus и тот же экземпляр — с теми же метками, включая `intensity`, — активен в Alertmanager, обычно через 50–70 с; затем в Telegram приходит `[FIRING] Сработал алерт: ModelF1Degradation`. Переходите к этапу 5 только после этого сообщения. Если срок истёк, команда завершается с ненулевым кодом, сценарий остаётся S3 — причину ищите по [incident_response.md](docs/incident_response.md#недоступность-метрик-modelmetricsunavailable).
 
 **5. Возврат к S0 и RESOLVED.**
 
@@ -170,7 +170,7 @@ make switch SCENARIO=S0
 .venv/bin/python -m src.monitoring_check ready --scenario S0 --healthy
 ```
 
-Алерт уходит из Prometheus и Alertmanager обычно через 10–30 с, `[RESOLVED] Алерт завершён: ModelF1Degradation` приходит в течение 1–1,5 мин после переключения. Завершение алерта само по себе не означает восстановления — `ModelF1Degradation` завершается и при исчезновении ряда F1; восстановление подтверждает `ready --scenario S0 --healthy`: F1 S0 не ниже порога и ни одного алерта проекта. Недоступность API Prometheus или Alertmanager не принимается ни за Firing, ни за завершение: команда ждёт до срока и завершается ошибкой. Так же обрабатываются неполные ответы, неизвестные состояния алертов, F1 или порог NaN, Inf или вне [0, 1], метки не по контракту экспортёра и повторяющиеся ряды. Алерт, подавленный в Alertmanager (silence, inhibit) или ещё не обработанный, не считается ни Firing, ни завершением.
+Алерт уходит из Prometheus и Alertmanager обычно через 10–30 с, `[RESOLVED] Алерт завершён: ModelF1Degradation` приходит в течение 1–1,5 мин после переключения. Завершение алерта само по себе не означает восстановления — `ModelF1Degradation` завершается и при исчезновении ряда F1; восстановление подтверждает `ready --scenario S0 --healthy`: F1 S0 не ниже порога и ни одного алерта проекта. Недоступный API, правило с ошибкой вычисления, некорректный ответ, а также алерт, подавленный в Alertmanager (silence, inhibit) или ещё не обработанный, не принимаются ни за Firing, ни за завершение: команда ждёт до срока и завершается ошибкой. Полный перечень проверок — в описании модуля `src/monitoring_check.py`.
 
 **6. Остановка.**
 
@@ -197,8 +197,8 @@ make stop
 | Этап | Команда | Модуль | Результат |
 |---|---|---|---|
 | 1. Исходный датасет | `make dataset` | `sha256sum -c data/raw/SHA256SUMS` | Наличие и целостность XLS |
-| 1–2. Подготовка данных, выборки | `make data` | `src.prepare_data` | `data/processed/{train,reference,current}.csv`, `reports/data_preparation.json` |
-| 3–4. CV, обучение, порог, метрики Reference | `make train` | `src.train` | `models/`, `reports/cross_validation.json`, `threshold_selection.json`, `reference_metrics.json` |
+| 2. Подготовка данных, выборки | `make data` | `src.prepare_data` | `data/processed/{train,reference,current}.csv`, `reports/data_preparation.json` |
+| 3. CV, обучение, порог, метрики Reference | `make train` | `src.train` | `models/`, `reports/cross_validation.json`, `threshold_selection.json`, `reference_metrics.json` |
 | 4. Проверка сохранённой модели | `make verify` | `src.verify_model` | `reports/model_verification.json` |
 | 5. Сценарии S0–S3 | `make drift` | `src.generate_drift` | `data/processed/drift/`, `reports/drift/` |
 | 6. Evidently | `make evidently` | `src.monitor_drift` | `reports/evidently/*.html`, `drift_monitoring.json` |
@@ -287,7 +287,7 @@ make switch SCENARIO=S3 INTENSITY=70     # уровень S3: 0, 10, …, 100
 # то же без make: .venv/bin/python -m src.metrics_exporter switch S3 --intensity 70
 ```
 
-Команда проверяет значение и атомарно заменяет файл; некорректный сценарий отклоняется с кодом ошибки. Ожидаемые F1: S0 0,5524, S1 0,5549, S2 0,6411, S3 0,5083, S3 70% 0,4858. Алерт `ModelF1Degradation` появляется в Firing через 40–60 с после переключения на уровень ниже порога, сообщение — примерно через 10 с после этого. Метки `scenario` и `intensity` входят в ряд F1, поэтому смена уровня S3 при активном алерте завершает прежний алерт и начинает новый.
+Команда проверяет значение и атомарно заменяет файл; некорректный сценарий отклоняется с кодом ошибки. Ожидаемые F1: S0 0,5524, S1 0,5549, S2 0,6411, S3 0,5083, S3 70% 0,4858. Алерт `ModelF1Degradation` появляется в Firing через 40–60 с после переключения на уровень ниже порога, сообщение — примерно через 10 с после этого. Метки `scenario` и `intensity` входят в ряд F1, поэтому смена уровня S3 при активном алерте завершает прежний алерт и начинает новый; `alert … --state firing --scenario S3` ждёт в Alertmanager экземпляр текущего уровня, а не прежнего.
 
 Проверка работающего мониторинга одной командой — те же проверки, что в `make monitoring`, и ожидание состояния алерта:
 
@@ -330,7 +330,7 @@ make test
 | `tests/test_fairness.py` | DPD, DI, TPR, FPR на вручную рассчитанных примерах, границы правила четырёх пятых, неопределённые показатели, согласованность CSV и JSON |
 | `tests/test_quality_monitoring.py` | Эксперименты F1 от PSI, экспортёр: F1 по порогу из метаданных, переключение сценариев, отсутствие F1 при ошибках и восстановление; правила Prometheus и `promtool` |
 | `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; ограниченное ожидание готовности и отказ при неготовности; проверка конфигураций без каталога реквизитов Telegram; подключение правил проверяемого проекта и отказ при коде 0 без найденных правил; удаление временного каталога при ошибке и прерывании; локальная проверка шаблонов `monitoring/templates`; с настоящими `promtool` и `amtool` — загрузка двух правил и отказ при неизвестном поле `prometheus.yml`; `make stop` без удаления томов |
-| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, медленная передача заголовков и тела, прокси из окружения, некорректные ответы API, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; подтверждение нормы (`--healthy`), недоступный API не считается завершением алерта; ожидание Firing с фильтром сценария и завершения алерта; неполные ответы API, неизвестные, подавленные и необработанные алерты; метрики экспортёра с повреждёнными метками, NaN, Inf и значениями вне [0, 1], повторяющиеся ряды и неоднозначный порог; расхождение экспортёра и Prometheus при смене сценария; общий срок при зависшем последнем запросе и нескольких медленных ответах |
+| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, медленная передача заголовков и тела, прокси из окружения, некорректные ответы API, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; подтверждение нормы (`--healthy`), недоступный API не считается завершением алерта; ожидание Firing с фильтром сценария и завершения алерта; неполные ответы API, неизвестные, подавленные и необработанные алерты; метрики экспортёра с повреждёнными метками, NaN, Inf и значениями вне [0, 1], повторяющиеся ряды и неоднозначный порог; расхождение экспортёра и Prometheus при смене сценария; повторная проверка готовности сервисов, цели и правил в каждой попытке; сопоставление экземпляров алерта Prometheus и Alertmanager по меткам, в том числе при смене уровня S3; ошибка правила при ожидании алерта; общий срок при зависшем последнем запросе и нескольких медленных ответах; прерывание медленного ответа HTTP/1.0 и `Connection: close`; интенсивность основного S3 вне уровней эксперимента (`--corruption-rate 0.25`) |
 
 Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Результаты `make all` используются целиком. Например, `test_fairness_on_project_data` пропускается, только если нет хотя бы одного из файлов `data/processed/reference.csv`, модели, `reports/drift/scenarios.json` и `degradation_experiment.json`; если они есть, а другие результаты (выборки сценариев, отчёты) отсутствуют или повреждены, тест завершается ошибкой, а не пропускается: неполный комплект результатов считается ошибкой. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
 
@@ -338,17 +338,31 @@ make test
 
 ## Запуск модулей без Makefile
 
+Пакетная часть — этапы `make all` по порядку:
+
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
+(cd data/raw && sha256sum --strict -c SHA256SUMS)
 python -m src.prepare_data && python -m src.train && python -m src.verify_model
 python -m src.generate_drift      # --age-shift 5 --target-rate 0.40 --corruption-rate 0.50 --random-state 42
 python -m src.monitor_drift
 python -m src.evaluate_fairness
 python -m src.quality_experiment
-python -m src.metrics_exporter serve   # экспортёр без Docker на 127.0.0.1:8000
-python -m src.monitoring_check ready   # готовность запущенного мониторинга
 ```
+
+Мониторинг — те же шаги, что `make monitoring`. Нужны результаты пакетной части, реквизиты Telegram (раздел [«Подключение Telegram»](#подключение-telegram)), Docker Compose v2 и свободные порты 9090, 9093 и 8000. Сценарий выбирается **до** запуска экспортёра: без файла `monitoring/active_scenario.json` экспортёр не публикует `ml_model_f1_score`.
+
+```bash
+python -m src.metrics_exporter switch S0
+chmod 644 monitoring/prometheus.yml monitoring/alertmanager.yml monitoring/rules/*.yml \
+  monitoring/templates/*.tmpl monitoring/tests/*.yml        # Prometheus и Alertmanager читают их от nobody
+chmod 755 monitoring/rules monitoring/templates monitoring/tests
+docker compose up -d                                        # Prometheus, Alertmanager, model-exporter
+python -m src.monitoring_check ready --scenario S0 --healthy
+```
+
+Prometheus опрашивает контейнер `model-exporter` из Compose, поэтому `src.monitoring_check` проверяет все три сервиса Compose. Экспортёр без Docker (`python -m src.metrics_exporter serve`, 127.0.0.1:8000) подходит только для просмотра `/metrics`: он занимает терминал до Ctrl+C, команды проверки (`curl -fsS http://127.0.0.1:8000/metrics`) выполняются во втором терминале с активированным `.venv`; Prometheus его не опрашивает, а одновременно с Compose он не запустится — порт 8000 занят.
 
 Каждый модуль принимает пути каталогов параметрами (`--help`), проверяет входные файлы по контрольным суммам предыдущих этапов и при ошибке выводит причину и завершается с кодом 1. Модули сценариев, Evidently, fairness и экспериментов при ошибке сохраняют прежний комплект результатов. Модель загружается так:
 
@@ -369,7 +383,7 @@ labels = model.predict(data)                          # proba >= порога и
 | [docs/experiment_results.md](docs/experiment_results.md) | Таблица соответствия требованиям задания, воспроизводимость, датасет, выборки, CV, порог, метрики, сценарии, Evidently, fairness, F1 от PSI, обоснование порогов, сквозная проверка, выводы и ограничения |
 | [docs/incident_response.md](docs/incident_response.md) | Действия при Data Drift, Target Drift, снижении F1, недоступности метрик и изменении fairness |
 | [docs/demo_script.md](docs/demo_script.md) | Подготовка и ход демонстрации, время срабатывания алертов, вопросы и ответы |
-| [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently; скриншоты Prometheus и Alertmanager текущего кода при S3: цели up, `ModelF1Degradation` в Firing |
+| [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently; скриншоты Prometheus и Alertmanager при S3 (ревизия `1cf72a8`): цели up, `ModelF1Degradation` в Firing |
 | [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга 02.12.2026; FIRING и RESOLVED обоих алертов в Telegram (`07-telegram-channel.png`) — композиция снимков испытания канала на синтетических алертах |
 | [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d`, `1cf72a8` и `6a96b3a` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы, исходные `make monitoring` и `make stop` |
 
@@ -383,4 +397,4 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
-- Текущий код испытан в контейнерах: `make all` и `make test` (388 тестов без пропусков), сервисы мониторинга (S0 → S3 → S0, недоступность экспортёра, веб-интерфейсы), исходные `make monitoring` (дважды) и `make stop`. Сервисы запускались в изолированной сети с дополнительным защитным файлом Compose, образ экспортёра собирался без сети; запуск полностью неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Доставка в Telegram подтверждена испытаниями 02.12.2026 и `8a71e8d` и на текущем коде не повторялась ([experiment_results.md](docs/experiment_results.md#испытание-исходных-команд-мониторинга)). Проверка `src.monitoring_check`, усиленная после ревью, проверена тестами на локальном HTTP-сервере и с реальными сервисами ещё не запускалась ([experiment_results.md](docs/experiment_results.md#доработка-проверки-мониторинга-после-ревью)).
+- Испытания относятся к конкретным ревизиям ([experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга)): `make all` и `make test` — `1cf72a8` (388 тестов без пропусков); сервисы мониторинга в испытательной конфигурации Compose — `1cf72a8`; исходные `make monitoring` (дважды) и `make stop` — `6a96b3a` с защитным файлом Compose и образом экспортёра, собранным без сети; доставка в Telegram — 02.12.2026 и `8a71e8d`. Запуск неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Изменённая после этих испытаний проверка `src.monitoring_check`, которую вызывает `make monitoring`, проверена тестами на локальном HTTP-сервере, с реальными сервисами — нет.
