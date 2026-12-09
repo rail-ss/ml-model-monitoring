@@ -15,8 +15,13 @@ alert NAME --state firing|inactive — ждёт состояния алерта.
 оба правила загружены и вычисляются (health = ok): при ошибке правила Prometheus не
 обновляет его алерты, и их отсутствие или Firing не отражают текущих данных. firing —
 экземпляр алерта в Firing в Prometheus, и в Alertmanager активен (уведомление не подавлено)
-экземпляр с теми же метками: экземпляры сопоставляются по полному набору меток, поэтому
-алерт прежнего уровня S3 (другая intensity) не подтверждает текущий; inactive — экземпляров
+экземпляр с теми же метками: экземпляры сопоставляются по полному набору меток. С --scenario
+каждая попытка также читает /metrics экспортёра: он должен публиковать этот сценарий, а
+подтверждённый экземпляр — иметь его текущие scenario и intensity. Поэтому алерт прежнего
+уровня S3 не подтверждает текущий, даже пока обе системы ещё показывают прежний экземпляр;
+при недоступном экспортёре или некорректных метриках подтверждения нет. inactive и
+ModelMetricsUnavailable экспортёр не читают. Без --scenario засчитывается любой экземпляр
+алерта, совпадающий в обеих системах. inactive — экземпляров
 алерта нет ни в Prometheus, ни в Alertmanager, в том числе подавленных (silence, inhibit)
 или ещё не обработанных. Завершение алерта не означает восстановления (ModelF1Degradation
 завершается и при исчезновении F1), поэтому восстановление подтверждает ready --healthy.
@@ -564,6 +569,20 @@ def alert_instances(args, deadline):
                                            args.scenario)
 
 
+def instance_level(labels):
+    """(сценарий, интенсивность) экземпляра ModelF1Degradation: у S0–S2 метки intensity нет."""
+    return labels.get("scenario"), labels.get("intensity", "")
+
+
+def exporter_level(args, deadline):
+    """Текущие (сценарий, интенсивность) экспортёра; он должен публиковать args.scenario."""
+    exported, _ = exporter_metrics(args.exporter_url, deadline)
+    if exported.scenario != args.scenario:
+        raise CheckError(f"экспортёр публикует F1 сценария {exported.scenario}, "
+                         f"ожидается {args.scenario}")
+    return exported.scenario, exported.intensity
+
+
 def describe_instance(labels):
     """Сценарий и интенсивность экземпляра для вывода: « (S3, 70%)»; без сценария — пусто."""
     scenario, intensity = labels.get("scenario"), labels.get("intensity")
@@ -579,21 +598,27 @@ ALERTMANAGER_STATE_NAMES = {
 }
 
 
-def describe_alert(prometheus, alertmanager):
-    """Состояние экземпляров в обоих сервисах и признак совпадения экземпляров Firing.
+def describe_alert(prometheus, alertmanager, level=None):
+    """Состояние экземпляров в обоих сервисах и признак подтверждённого Firing.
 
     Экземпляры сопоставляются по полному набору меток: Prometheus передаёт в Alertmanager
-    метки алерта без изменений (external_labels в prometheus.yml не заданы).
+    метки алерта без изменений (external_labels в prometheus.yml не заданы). level —
+    текущие (сценарий, интенсивность) экспортёра: подтверждается только экземпляр этого уровня.
     """
     firing = [labels for labels, state in prometheus if state == "firing"]
-    confirmed = any(state == "active" and labels in firing for labels, state in alertmanager)
+    same = [labels for labels, state in alertmanager if state == "active" and labels in firing]
+    confirmed = any(level is None or instance_level(labels) == level for labels in same)
     in_prometheus = ", ".join(f"{state}{describe_instance(labels)}"
                               for labels, state in prometheus) or "inactive"
     in_alertmanager = ", ".join(f"{ALERTMANAGER_STATE_NAMES[state]}{describe_instance(labels)}"
                                 for labels, state in alertmanager) or "нет алерта"
     current = f"Prometheus — {in_prometheus}, Alertmanager — {in_alertmanager}"
-    if firing and any(state == "active" for _, state in alertmanager) and not confirmed:
+    if level is not None:
+        current += f"; у экспортёра{describe_instance(dict(zip(('scenario', 'intensity'), level)))}"
+    if firing and any(state == "active" for _, state in alertmanager) and not same:
         current += "; активен другой экземпляр, чем в Firing в Prometheus"
+    elif same and not confirmed:
+        current += "; в обеих системах экземпляр другого уровня, чем у экспортёра"
     return current, confirmed
 
 
@@ -605,8 +630,11 @@ def alert(args):
 
     def step(d):
         nonlocal seen
+        # Текущий уровень нужен только для подтверждения Firing ModelF1Degradation (--scenario
+        # допустим только с ним); inactive и ModelMetricsUnavailable от экспортёра не зависят.
+        level = exporter_level(args, d) if args.state == "firing" and args.scenario else None
         prometheus, alertmanager = alert_instances(args, d)
-        current, confirmed = describe_alert(prometheus, alertmanager)
+        current, confirmed = describe_alert(prometheus, alertmanager, level)
         if current != seen:
             print(f"  {d.elapsed():4.0f} с: {current}")
             seen = current

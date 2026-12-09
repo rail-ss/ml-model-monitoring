@@ -74,16 +74,18 @@ def threshold_sample(value="0.53"):
 
 
 def stack_responses(scenario="S0", alerts=(), alertmanager=(), f1="0.5524", threshold="0.53",
-                    exporter=None):
+                    exporter=None, intensity="50"):
     """Ответы работающего стека: цель up, оба правила ok, F1 и порог приняты Prometheus.
 
-    exporter — (сценарий, F1) экспортёра, если он уже отличается от принятого Prometheus.
+    exporter — (сценарий, F1) экспортёра, если он уже отличается от принятого Prometheus;
+    intensity — уровень S3 у экспортёра и в Prometheus.
     """
     exporter_scenario, exporter_f1 = exporter or (scenario, f1)
-    score, limit = score_sample(scenario, f1), threshold_sample(threshold)
+    level = {"intensity": intensity} if scenario == "S3" else {}
+    score, limit = score_sample(scenario, f1, **level), threshold_sample(threshold)
     return {
         "/-/ready": (200, "Ready."),
-        "/metrics": (200, exposition(exporter_scenario, exporter_f1, threshold)),
+        "/metrics": (200, exposition(exporter_scenario, exporter_f1, threshold, intensity)),
         "/api/v1/targets": (200, _success({"activeTargets": [
             {"labels": {"job": "prometheus"}, "health": "up"},
             {"labels": {"job": "model"}, "health": "up", "scrapeUrl": "http://model-exporter:8000/metrics"},
@@ -414,10 +416,12 @@ def test_alert_scenario_filter(stack, capsys):
     other = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S1"}, "state": "firing"}
     other_am = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S1"},
                 "status": {"state": "active"}}
-    fake = stack(stack_responses(alerts=[other], alertmanager=[other_am]))
+    # Экспортёр уже публикует S3, а в Firing — только алерт S1.
+    fake = stack(stack_responses("S3", alerts=[other], alertmanager=[other_am]))
     code, _ = run("alert", fake.url, "ModelF1Degradation", "--state", "firing", "--scenario", "S3",
                   timeout="0.5")
     assert code == 1
+    fake.responses = stack_responses("S1", alerts=[other], alertmanager=[other_am])
     code, _ = run("alert", fake.url, "ModelF1Degradation", "--state", "firing", "--scenario", "S1",
                   timeout="0.5")
     assert code == 0
@@ -469,7 +473,8 @@ AM_ACTIVE_S3 = {"labels": {"alertname": "ModelF1Degradation", "scenario": "S3"},
 ])
 def test_incomplete_api_response_is_an_error(stack, capsys, command, path, body):
     """Отсутствующее поле или неизвестное состояние — ошибка, а не пустой список или норма."""
-    responses = stack_responses()
+    responses = stack_responses(command[command.index("--scenario") + 1]
+                                if "--scenario" in command else "S0")
     responses[path] = (200, body)
     code, _ = run(command[0], stack(responses).url, *command[1:], timeout="0.5")
     err = capsys.readouterr().err
@@ -1002,13 +1007,14 @@ def test_firing_requires_same_instance_in_alertmanager(stack, capsys):
     Прежняя версия сравнивала только имя и сценарий и завершалась с кодом 0.
     """
     firing70 = degradation("70")
-    fake = stack(stack_responses(alerts=[firing70],
+    fake = stack(stack_responses("S3", alerts=[firing70], intensity="70",
                                  alertmanager=[in_alertmanager(degradation("50"))]))
     assert run_alert(fake, "firing", "--scenario", "S3") == 1
     err = capsys.readouterr().err
     assert "Prometheus — firing (S3, 70%), Alertmanager — активен (S3, 50%)" in err
     assert "активен другой экземпляр" in err
-    fake.responses = stack_responses(alerts=[firing70], alertmanager=[in_alertmanager(firing70)])
+    fake.responses = stack_responses("S3", alerts=[firing70], intensity="70",
+                                     alertmanager=[in_alertmanager(firing70)])
     assert run_alert(fake, "firing", "--scenario", "S3") == 0
     assert "Prometheus — firing (S3, 70%), Alertmanager — активен (S3, 70%)" in capsys.readouterr().out
 
@@ -1016,7 +1022,7 @@ def test_firing_requires_same_instance_in_alertmanager(stack, capsys):
 def test_firing_waits_for_new_s3_level_in_alertmanager(stack, capsys):
     """Переход S3 50% → 70%: успех только после того, как Alertmanager получил экземпляр 70%."""
     firing50, firing70 = degradation("50"), degradation("70")
-    responses = stack_responses(alerts=[firing70])
+    responses = stack_responses("S3", alerts=[firing70], intensity="70")
     polls = []
 
     def alertmanager(query):
@@ -1051,6 +1057,103 @@ def test_firing_not_confirmed_for_different_instance(stack, capsys, prometheus, 
     fake = stack(stack_responses(alerts=[prometheus], alertmanager=alertmanager))
     assert run_alert(fake, "firing") == 1
     assert "не пройдена" in capsys.readouterr().err
+
+
+def test_firing_not_confirmed_for_previous_s3_level(stack, capsys):
+    """Обе системы ещё показывают совпадающий экземпляр 50%, а экспортёр уже публикует 70%.
+
+    Версия 16b7d7f не знала текущего уровня и завершалась с кодом 0 по прежнему экземпляру.
+    """
+    firing50 = degradation("50")
+    fake = stack(stack_responses("S3", alerts=[firing50], alertmanager=[in_alertmanager(firing50)],
+                                 intensity="70"))
+    assert run_alert(fake, "firing", "--scenario", "S3") == 1
+    err = capsys.readouterr().err
+    assert ("Prometheus — firing (S3, 50%), Alertmanager — активен (S3, 50%); "
+            "у экспортёра (S3, 70%); в обеих системах экземпляр другого уровня") in err
+
+
+def test_firing_waits_for_current_s3_level(stack, capsys):
+    """Смена S3 50% → 70% целиком: прежний экземпляр в обеих системах, затем 70% в Pending,
+    затем 70% в Firing в Prometheus при 50% в Alertmanager; успех — только при 70% в обеих."""
+    firing50, firing70 = degradation("50"), degradation("70")
+    phases = [([firing50], [firing50]), ([degradation("70", state="pending")], [firing50]),
+              ([firing70], [firing50]), ([firing70], [firing50, firing70])]
+    polls = []
+    responses = stack_responses("S3", intensity="70")
+
+    def prometheus(query):
+        polls.append(query)
+        return 200, _success({"alerts": phases[min(len(polls), len(phases)) - 1][0]})
+
+    def alertmanager(query):
+        return 200, [in_alertmanager(a) for a in phases[min(len(polls), len(phases)) - 1][1]]
+
+    responses["/api/v1/alerts"], responses["/api/v2/alerts"] = prometheus, alertmanager
+    code, _ = run("alert", stack(responses).url, "ModelF1Degradation", "--state", "firing",
+                  "--scenario", "S3")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(polls) == len(phases)
+    assert "в обеих системах экземпляр другого уровня" in out
+    assert "активен другой экземпляр" in out
+    assert out.rstrip().splitlines()[-2].endswith(
+        "Alertmanager — активен (S3, 50%), активен (S3, 70%); у экспортёра (S3, 70%)")
+
+
+@pytest.mark.parametrize("scenario, intensity", [("S3", "70"), ("S1", "")], ids=["S3-70", "S1"])
+def test_firing_confirmed_for_current_level(stack, capsys, scenario, intensity):
+    """Экземпляр текущего уровня экспортёра в обеих системах; у S0–S2 метки intensity нет."""
+    current = degradation(intensity, scenario)
+    fake = stack(stack_responses(scenario, alerts=[current], alertmanager=[in_alertmanager(current)],
+                                 intensity=intensity or "50"))
+    assert run_alert(fake, "firing", "--scenario", scenario) == 0
+    level = f"({scenario}, {intensity}%)" if intensity else f"({scenario})"
+    assert f"у экспортёра {level}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("metrics", [
+    (503, "unavailable"),
+    HANG,
+    (200, exposition("S3", "0.4858", intensity="")),
+    (200, exposition("S3", "NaN", intensity="70")),
+    (200, exposition("S3", "0.4858", intensity="70").replace("ml_model_f1_reference", "other")),
+    (200, exposition("S2", "0.6411")),
+], ids=["503", "hang", "no-intensity", "nan", "no-reference", "other-scenario"])
+def test_firing_with_scenario_requires_valid_exporter(stack, capsys, metrics):
+    """Без корректного ответа экспортёра текущий уровень неизвестен — подтверждения нет,
+    хотя экземпляр 70% в Firing в обеих системах; срок соблюдается и при зависшем /metrics."""
+    firing70 = degradation("70")
+    responses = stack_responses("S3", alerts=[firing70], alertmanager=[in_alertmanager(firing70)],
+                                intensity="70")
+    responses["/metrics"] = metrics
+    code, elapsed = run("alert", stack(responses).url, "ModelF1Degradation", "--state", "firing",
+                        "--scenario", "S3", timeout="1", request_timeout="0.5")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert elapsed < 2.5
+    assert "/metrics" in err or "экспортёр" in err
+
+
+@pytest.mark.parametrize("command", [
+    ["ModelMetricsUnavailable", "--state", "firing"],
+    ["ModelMetricsUnavailable", "--state", "inactive"],
+    ["ModelF1Degradation", "--state", "inactive", "--scenario", "S3"],
+    ["ModelF1Degradation", "--state", "firing"],
+], ids=["unavailable-firing", "unavailable-inactive", "inactive-scenario", "firing-no-scenario"])
+def test_alert_without_exporter_level_does_not_read_exporter(stack, command):
+    """ModelMetricsUnavailable, inactive и firing без --scenario не зависят от экспортёра:
+    при недоступном экспортёре /metrics не запрашивается и не мешает результату."""
+    name = command[0]
+    instance = ({"labels": {"alertname": name, "job": "model", "severity": "warning"},
+                 "state": "firing"} if name == "ModelMetricsUnavailable" else degradation("50"))
+    alerts = [instance] if command[2] == "firing" else []
+    responses = stack_responses(alerts=alerts, alertmanager=[in_alertmanager(a) for a in alerts])
+    responses["/metrics"] = HANG
+    fake = stack(responses)
+    code, _ = run("alert", fake.url, *command, timeout="2")
+    assert code == 0
+    assert "/metrics" not in fake.calls
 
 
 def test_firing_confirmed_for_metrics_unavailable(stack, capsys):
