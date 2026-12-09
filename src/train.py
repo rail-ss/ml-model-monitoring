@@ -146,7 +146,7 @@ def run(processed_dir, models_dir, reports_dir, params=None, verify_subprocess=T
     cv_seconds = time.perf_counter() - started
     if not np.array_equal(oof[config.ID_COLUMN].to_numpy(), train[config.ID_COLUMN].to_numpy()):
         raise FeatureValidationError("OOF-прогнозы не сопоставлены строкам Train")
-    oof.to_csv(reports_dir / "oof_predictions.csv", index=False)
+    oof.to_csv(reports_dir / "oof_predictions.csv", index=False, lineterminator="\n")
 
     cv_report = {
         "method": config.CV_METHOD,
@@ -197,7 +197,7 @@ def run(processed_dir, models_dir, reports_dir, params=None, verify_subprocess=T
         config.ID_COLUMN: reference[config.ID_COLUMN],
         "proba": reference_proba,
         "prediction": reference_labels,
-    }).to_csv(reports_dir / "reference_predictions.csv", index=False)
+    }).to_csv(reports_dir / "reference_predictions.csv", index=False, lineterminator="\n")
 
     metadata = build_metadata(model, preparation, threshold_report, params, len(train), fit_seconds)
     save_model(model, metadata, models_dir)

@@ -4,10 +4,12 @@
 не используются. Проверяются общий срок ожидания, тайм-аут зависшего запроса,
 недоступность сервиса, штатное завершение ожидания, строгая проверка ответов API и метрик
 экспортёра, согласованность экспортёра и Prometheus и готовность сервисов в каждой попытке,
-сопоставление экземпляров алерта Prometheus и Alertmanager и прерывание медленного ответа
-при HTTP/1.0 и Connection: close.
+сопоставление экземпляров алерта Prometheus и Alertmanager, прерывание медленного ответа
+при HTTP/1.0 и Connection: close, отсутствие запроса после отмены и ограничение потоков,
+зависших в разрешении имени.
 """
 
+import http.client
 import json
 import re
 import socket
@@ -1293,3 +1295,139 @@ def test_ready_rejects_non_canonical_s3_intensity_in_prometheus(stack, capsys, i
     code, _ = run("ready", stack(responses).url, "--scenario", "S3", timeout="0.5")
     assert code == 1
     assert f"интенсивность {intensity!r} недопустима для сценария S3" in capsys.readouterr().err
+
+
+# --- Отмена запроса: повторное соединение и зависшее разрешение имени ---------------------------
+
+class CountingServer:
+    """Сервер, записывающий фактически полученные GET."""
+
+    def __init__(self):
+        received = self.received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def counting_server():
+    server = CountingServer()
+    yield server
+    server.close()
+
+
+def _wait_workers_finished(before, seconds=5):
+    deadline = time.monotonic() + seconds
+    while set(_workers()) - before and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return set(_workers()) - before
+
+
+def test_cancelled_request_is_not_sent(counting_server, monkeypatch):
+    """Поток, приостановленный непосредственно перед отправкой запроса, после отмены не
+    открывает соединение заново: сервер не получает GET.
+
+    Прежде close() при отмене обнулял сокет, и http.client в request() открывал новое
+    соединение и отправлял запрос уже после ошибки тайм-аута.
+    """
+    url = f"http://127.0.0.1:{counting_server.port}/after-abort"
+    before = set(_workers())
+    paused, release = threading.Event(), threading.Event()
+    original = http.client.HTTPConnection.request
+
+    def request(self, *args, **kwargs):
+        paused.set()
+        release.wait(5)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "request", request)
+    with pytest.raises(monitoring_check.CheckError, match="не получен за 0.3 с"):
+        monitoring_check.http_get(url, 0.3)
+    assert paused.is_set()
+    release.set()
+    assert not _wait_workers_finished(before)
+    time.sleep(0.3)  # запрос, если бы был отправлен, успел бы дойти до сервера
+    assert counting_server.received == []
+    # Контроль: без приостановки тот же сервер получает и учитывает запрос.
+    monkeypatch.undo()
+    assert monitoring_check.http_get(url, 2) == "ok"
+    assert counting_server.received == ["/after-abort"]
+
+
+def test_stalled_name_resolution_does_not_accumulate_threads(counting_server, monkeypatch):
+    """getaddrinfo нельзя прервать: команда завершается в срок, а пока поток разрешения имени
+    жив, новые запросы к тому же адресу сразу завершаются ошибкой без нового потока.
+
+    Прежде каждая попытка оставляла ещё один зависший поток.
+    """
+    unblock = threading.Event()
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host == "stalled.test":
+            unblock.wait(10)
+            host = "127.0.0.1"
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    url = f"http://stalled.test:{counting_server.port}/resolved"
+    before = set(_workers())
+    started = time.monotonic()
+    with pytest.raises(monitoring_check.CheckError, match="не получен за 0.2 с"):
+        monitoring_check.http_get(url, 0.2)
+    for _ in range(3):
+        with pytest.raises(monitoring_check.CheckError, match="разрешение имени не завершено"):
+            monitoring_check.http_get(url, 0.2)
+    assert time.monotonic() - started < 1
+    assert len(set(_workers()) - before) == 1
+    # Другой адрес не блокируется.
+    assert monitoring_check.http_get(f"http://127.0.0.1:{counting_server.port}/other", 2) == "ok"
+    unblock.set()
+    assert not _wait_workers_finished(before)
+    assert monitoring_check.http_get(url, 2) == "ok"
+    assert counting_server.received == ["/other", "/resolved"]
+
+
+def test_ready_with_stalled_name_resolution_is_bounded(stack, capsys, monkeypatch):
+    """Ожидание готовности с зависшим разрешением имени завершается в срок с понятной причиной."""
+    fake = stack()
+    unblock = threading.Event()
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host == "stalled.test":
+            unblock.wait(10)
+            host = "127.0.0.1"
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    before = set(_workers())
+    port = urlparse(fake.url).port
+    started = time.monotonic()
+    code = monitoring_check.main(["ready", "--timeout", "1", "--request-timeout", "0.3",
+                                  "--prometheus-url", f"http://stalled.test:{port}",
+                                  "--alertmanager-url", fake.url, "--exporter-url", fake.url])
+    elapsed = time.monotonic() - started
+    unblock.set()
+    err = capsys.readouterr().err
+    assert code == 1
+    assert elapsed < 2
+    assert "stalled.test" in err
+    assert len(_wait_workers_finished(before)) == 0

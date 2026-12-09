@@ -4,7 +4,7 @@
 
 ## Подготовка до защиты
 
-Выполняется заранее, за 15–30 минут до начала, на Linux-машине с Docker.
+Выполняется заранее, за 15–30 минут до начала, на машине с Docker: в Linux или непосредственно в Windows (Docker Desktop). В Windows команды выполняются в PowerShell; вместо `.venv/bin/python` — `.venv\Scripts\python`, вместо `curl` — `curl.exe`. Работа в Windows ещё не подтверждена контрольным прогоном сценария.
 
 | Шаг | Команда или действие | Ожидаемый результат |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 2 | `make setup` | `.venv` с Python 3.12, зависимости установлены, `pip check` без ошибок (около 2 мин при пустом кэше pip) |
 | 3 | `make all` | Сообщение «Полный цикл завершён: все 8 этапов выполнены без ошибок» (около 3 мин на 4-ядерном CPU) |
 | 4 | `make test` | «Тесты и проверки конфигураций мониторинга пройдены» (около 5 мин), в выводе `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`; реквизиты Telegram на этом шаге не нужны |
-| 5 | Реквизиты Telegram в `~/.config/ml-model-monitoring/alertmanager/` по [README, «Telegram»](../README.md#подключение-telegram) | Файлы `telegram_bot_token` и `telegram_chat_id` существуют, в репозитории их нет |
+| 5 | Реквизиты Telegram в `~/.config/ml-model-monitoring/alertmanager/` (Windows: `%USERPROFILE%\.config\ml-model-monitoring\alertmanager\`) по [README, «Telegram»](../README.md#подключение-telegram) | Файлы `telegram_bot_token` и `telegram_chat_id` существуют, в репозитории их нет |
 | 6 | `make switch SCENARIO=S0` | Активный сценарий S0 |
 | 7 | `make monitoring` | Prometheus и Alertmanager готовы; строки `ml_model_f1_score`, `ml_model_f1_reference`, `ml_model_f1_threshold`; цель `model` — up; правила `ModelF1Degradation` и `ModelMetricsUnavailable` загружены; Prometheus принял F1 0.5524 (S0) и порог 0.5300; активных алертов нет; «Мониторинг запущен» |
 | 8 | Открыть вкладки браузера | README; `docs/experiment_results.md`; `reports/evidently/s1_drift_report.html` и `s2_drift_report.html`; Prometheus `http://127.0.0.1:9090/query` с запросом `ml_model_f1_score` (вкладка Graph, диапазон 15 мин) и `http://127.0.0.1:9090/alerts`; Alertmanager `http://127.0.0.1:9093`; чат Telegram |

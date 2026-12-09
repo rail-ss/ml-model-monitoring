@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +13,22 @@ from src import config
 from src.artifacts import read_json, sha256_file, write_json
 from src.data import split_dataset
 from tests.synthetic import make_processed
+
+
+def _symlinks_supported():
+    with tempfile.TemporaryDirectory() as temp:
+        try:
+            (Path(temp) / "link").symlink_to(Path(temp) / "target")
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+# Защита от записи через символьные ссылки проверяется там, где их можно создать. В Windows без
+# режима разработчика или прав администратора символьные ссылки не создаются — ни тестом, ни
+# пользователем, поэтому и подмена файла результатов ссылкой там невозможна.
+requires_symlinks = pytest.mark.skipif(not _symlinks_supported(),
+                                       reason="создание символьных ссылок недоступно")
 
 ALTERNATIVE = ["--age-shift", "10", "--target-rate", "0.30", "--corruption-rate", "0.75"]
 TEMPORARY_PREFIXES = (".drift-staging-", ".drift-backup-")
@@ -105,6 +122,7 @@ def test_reports_path_pointing_to_file_keeps_previous_set(drift_inputs, capsys):
     assert not _leftovers(root)
 
 
+@requires_symlinks
 def test_output_file_linked_to_source_is_rejected(drift_inputs, capsys):
     root = drift_inputs
     sources = _source_files(root)
@@ -139,6 +157,7 @@ def _assert_link_rejected(root, link, target, previous, sources, capsys):
     assert not _leftovers(root)
 
 
+@requires_symlinks
 def test_output_csv_linked_to_archive_is_rejected(drift_inputs, capsys):
     # Прежний дефект: s3.csv — ссылка на архивный E0; запуск по умолчанию формирует E2,
     # заменяет ссылку обычным файлом, а в отчёт записывает путь архивного E0.
@@ -152,6 +171,7 @@ def test_output_csv_linked_to_archive_is_rejected(drift_inputs, capsys):
     assert scenarios["scenarios"]["S3"]["same_data_as_level"] == "E0"
 
 
+@requires_symlinks
 def test_broken_output_link_is_rejected(drift_inputs, capsys):
     root = drift_inputs
     previous, sources = _first_run(root, capsys)
@@ -164,6 +184,7 @@ def test_broken_output_link_is_rejected(drift_inputs, capsys):
     assert not missing.exists() and not missing.parent.exists()
 
 
+@requires_symlinks
 def test_report_linked_to_archive_is_rejected(drift_inputs, capsys):
     root = drift_inputs
     previous, sources = _first_run(root, capsys)

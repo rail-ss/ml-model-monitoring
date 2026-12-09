@@ -34,8 +34,12 @@ ModelMetricsUnavailable экспортёр не читают. Без --scenario 
 Каждый запрос ограничен целиком — соединение, заголовки и тело, включая медленную
 передачу, — тайм-аутом --request-timeout и остатком общего срока --timeout, который
 пересчитывается перед каждым запросом. По тайм-ауту сокет запроса закрывается и при
-HTTP/1.0 или Connection: close, поэтому чтение прекращается. После срока новые запросы
-не начинаются, а результат, полученный после срока, не засчитывается. Запросы идут
+HTTP/1.0 или Connection: close, поэтому чтение прекращается, а повторно соединение не
+открывается и запрос не отправляется. После срока новые запросы не начинаются, а результат,
+полученный после срока, не засчитывается. Системное разрешение имени (getaddrinfo) прервать
+нельзя: команда завершается в срок, но поток, ожидающий разрешения, остаётся до его конца;
+пока он не завершился, новые запросы к тому же адресу не начинаются, поэтому такие потоки
+не накапливаются. Для адресов-IP, как по умолчанию, разрешения имени нет. Запросы идут
 напрямую, без прокси из переменных окружения. Модуль использует только стандартную
 библиотеку и не читает реквизиты Telegram.
 """
@@ -122,6 +126,32 @@ class Deadline:
         return min(self.request_timeout, remaining)
 
 
+class _OneShotConnection(http.client.HTTPConnection):
+    """Соединение одного запроса: после закрытия повторно не открывается.
+
+    http.client открывает соединение заново, если request() вызван после close(), — так
+    отменённый рабочий поток отправил бы новый запрос. Отмена (aborted) запрещает и первое
+    открытие, если поток до него ещё не дошёл.
+    """
+
+    def __init__(self, *args, aborted, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._aborted = aborted
+        self._opened = False
+
+    def connect(self):
+        if self._opened or self._aborted.is_set():
+            raise http.client.NotConnected("соединение запроса закрыто или запрос отменён")
+        self._opened = True
+        super().connect()
+
+
+# Рабочие потоки, не завершившиеся после отмены до установки соединения (зависшее разрешение
+# имени): по адресу (хост, порт). Пока поток жив, новый запрос к этому адресу не начинается.
+_stalled = {}
+_stalled_lock = threading.Lock()
+
+
 def _abort(sock, connection):
     """Прерывает чтение в рабочем потоке: завершает соединение на сокете запроса.
 
@@ -143,19 +173,28 @@ def http_get(url, timeout):
     Тайм-аут сокета действует на каждую операцию чтения отдельно, и ответ, передаваемый
     по байту, продлевал бы запрос без ограничения. Поэтому запрос выполняется в рабочем
     потоке, а по истечении timeout сокет запроса завершается (shutdown), в том числе когда
-    он уже передан объекту ответа, и чтение прекращается. Поток, ещё устанавливающий
-    соединение, видит отметку прерывания и не отправляет запрос; установка соединения
-    ограничена тайм-аутом сокета, поэтому рабочие потоки не накапливаются. Ответ и
+    он уже передан объекту ответа, и чтение прекращается. Отменённый поток не открывает
+    соединение повторно и не отправляет запрос (_OneShotConnection). Установка TCP-соединения
+    ограничена тайм-аутом сокета; поток, зависший в разрешении имени, прервать нельзя —
+    до его завершения запросы к тому же адресу не начинаются (_stalled). Ответ и
     соединение закрываются в рабочем потоке при любом исходе.
     """
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
         raise CheckError(f"{url}: поддерживаются только адреса http://хост:порт")
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-    connection = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
+    address = (parts.hostname, parts.port or 80)
+    with _stalled_lock:
+        stalled = _stalled.get(address)
+        if stalled is not None and stalled.is_alive():
+            raise CheckError(f"{url}: предыдущий запрос к {address[0]}:{address[1]} ещё "
+                             f"устанавливает соединение (разрешение имени не завершено); "
+                             f"новый запрос не начат")
+        _stalled.pop(address, None)
+    aborted = threading.Event()
+    connection = _OneShotConnection(*address, timeout=timeout, aborted=aborted)
     outcome = {}
     lock = threading.Lock()
-    aborted = False
     opened = {}  # сокет запроса: connection.sock может обнулиться при передаче ответу
 
     def run():
@@ -163,7 +202,7 @@ def http_get(url, timeout):
         try:
             connection.connect()
             with lock:
-                if aborted:
+                if aborted.is_set():
                     return
                 opened["sock"] = connection.sock
             connection.request("GET", target)
@@ -181,9 +220,13 @@ def http_get(url, timeout):
     worker.join(timeout)
     if worker.is_alive():
         with lock:
-            aborted = True
+            aborted.set()
+            connected = "sock" in opened
             _abort(opened.get("sock"), connection)
         worker.join(ABORT_JOIN_SECONDS)
+        if worker.is_alive() and not connected:
+            with _stalled_lock:
+                _stalled[address] = worker
         raise CheckError(f"{url}: ответ не получен за {timeout:.1f} с")
     connection.close()
     error = outcome.get("error")

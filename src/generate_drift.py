@@ -307,7 +307,7 @@ def _save_frame(frame, out, name):
     """
     staging_dir, final_dir = out
     path = staging_dir / name
-    frame.to_csv(path, index=False)
+    frame.to_csv(path, index=False, lineterminator="\n")
     reloaded = load_split(path)
     if not reloaded.equals(frame):
         raise DataValidationError(f"Сохранённый файл {name} не совпадает с исходным сценарием")
@@ -503,7 +503,7 @@ def _generate(context, data_out, reports_out):
     pd.DataFrame({
         "position": np.arange(len(order)),
         config.ID_COLUMN: current[config.ID_COLUMN].to_numpy()[order],
-    }).to_csv(data_out[0] / ORDER_FILE_NAME, index=False)
+    }).to_csv(data_out[0] / ORDER_FILE_NAME, index=False, lineterminator="\n")
     order_file = {"path": _rel(data_out[1] / ORDER_FILE_NAME),
                   "sha256": sha256_file(data_out[0] / ORDER_FILE_NAME)}
 

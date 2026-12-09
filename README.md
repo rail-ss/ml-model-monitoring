@@ -95,11 +95,13 @@ flowchart LR
 ## Структура репозитория
 
 ```text
-├── Makefile                   единый запуск: setup, all, monitoring, test, stop
+├── Makefile                   единый запуск в Windows и Linux: setup, all, monitoring, test, stop
+├── .gitattributes             переносы строк LF при любом core.autocrlf
 ├── requirements.txt           зафиксированные версии зависимостей
 ├── docker-compose.yml         Prometheus, Alertmanager, экспортёр
 ├── data/raw/                  оригинальный XLS и SHA256SUMS
-├── src/                       модули пакетной части, экспортёр метрик, проверка мониторинга
+├── src/                       модули пакетной части, экспортёр метрик, проверка мониторинга,
+│                              команды Makefile (tasks.py)
 ├── tests/                     pytest
 ├── monitoring/                prometheus.yml, alertmanager.yml, правила и их тесты,
 │                              шаблон Telegram, Dockerfile экспортёра
@@ -122,14 +124,15 @@ flowchart LR
 
 ## Требования к окружению
 
-- Linux x86-64, GNU Make, Bash, coreutils (`sha256sum`), curl.
-- CPython 3.12 с модулями venv и pip (проверено на 3.12.3); доступ к PyPI при `make setup`.
-- Для мониторинга: Docker Engine 28 или новее с Compose v2, доступ к демону Docker, свободные порты 9090, 9093 и 8000 на 127.0.0.1, доступ контейнеров к `api.telegram.org:443`, бот Telegram.
+- Windows 10/11 x64 или Linux x86-64; Git; GNU Make 4.x в PATH (в Windows — сборка GNU Make для Windows). Bash, coreutils и WSL не нужны: рецепты Makefile вызывают только Python.
+- CPython 3.12 с модулями venv и pip (проверено на 3.12.3 в Linux); доступ к PyPI при `make setup`. В Windows `make setup` использует `py -3.12` — Python 3.12 устанавливается рядом с другими версиями, другие версии не мешают. Зависимости зафиксированы в `requirements.txt` для обеих ОС: `uvloop` ставится только в Linux, `colorama` — только в Windows (как их объявляют `uvicorn[standard]` и `typer`, `rich-click`, `tqdm`, `pytest`).
+- Для мониторинга: в Linux — Docker Engine 28 или новее, в Windows — Docker Desktop с Linux-контейнерами (механизм WSL 2); Compose v2, доступ к демону Docker, свободные порты 9090, 9093 и 8000 на 127.0.0.1, доступ контейнеров к `api.telegram.org:443`, бот Telegram.
+- Работа непосредственно в Windows реализована, но ещё не подтверждена испытаниями: результаты испытаний в [experiment_results.md](docs/experiment_results.md#сквозная-проверка-мониторинга) получены в Linux.
 - На 4-ядерном CPU `make setup` занимает около 2 минут при пустом кэше pip, `make all` — около 3 минут.
 
 ## Быстрый старт из чистого клона
 
-Этапы выполняются по порядку; следующий начинается только после ожидаемого результата предыдущего.
+Этапы выполняются по порядку; следующий начинается только после ожидаемого результата предыдущего. В Windows команды выполняются в PowerShell из корня клона так же, как в Linux, с отличиями: интерпретатор окружения — `.venv\Scripts\python` вместо `.venv/bin/python`, `curl` — `curl.exe`, `grep` — `Select-String`.
 
 **1. Подготовка и проверки.** Реквизиты Telegram для них не нужны.
 
@@ -184,10 +187,10 @@ make stop
 
 | Команда | Назначение |
 |---|---|
-| `make setup` | Создаёт `.venv` интерпретатором `python3.12` (другой: `make setup PYTHON=/путь/python3.12`), устанавливает `requirements.txt`, выполняет `pip check`. Существующее окружение Python 3.12 используется повторно |
+| `make setup` | Создаёт `.venv` интерпретатором `python3.12` в Linux и `py -3.12` в Windows (другой: `make setup PYTHON=/путь/python3.12`), устанавливает `requirements.txt`, выполняет `pip check`. Существующее окружение Python 3.12 используется повторно |
 | `make all` | Полный цикл из 8 этапов, таблица ниже |
 | `make monitoring` | Проверяет наличие результатов `make all`, файлов реквизитов Telegram и демона Docker, задаёт права чтения конфигураций мониторинга, при отсутствии файла сценария выбирает S0, запускает `docker compose up -d` и ждёт готовности командой `python -m src.monitoring_check ready`: `/-/ready` Prometheus и Alertmanager, все три метрики экспортёра (`ml_model_f1_score`, `ml_model_f1_reference`, `ml_model_f1_threshold`), цель `model` в состоянии up, оба правила алертов загружены (health ok), F1 и порог приняты Prometheus. Общий срок ожидания — `WAIT_SECONDS` (120 с), каждый HTTP-запрос — не дольше `REQUEST_TIMEOUT` (5 с); по истечении срока выводятся причина и состояние контейнеров, код ненулевой. Модель не обучается |
-| `make test` | `pytest -q -ra`, затем `promtool check config` для `prometheus.yml` с правилами, `promtool test rules` и `amtool check-config` — локальными инструментами из PATH или `.venv/bin` (другие: `PROMTOOL=…`, `AMTOOL=…`), при их отсутствии — образами Docker Compose. Успех — только если подключены 1 файл правил и 2 правила. Реквизиты Telegram не нужны. Без инструментов и Docker завершается ошибкой |
+| `make test` | `pytest -q -ra`, затем `promtool check config` для `prometheus.yml` с правилами, `promtool test rules` и `amtool check-config` — локальными инструментами из PATH или каталога окружения (`.venv/bin`, в Windows `.venv\Scripts`; другие: `PROMTOOL=…`, `AMTOOL=…`), при их отсутствии — образами Docker Compose. Успех — только если подключены 1 файл правил и 2 правила. Реквизиты Telegram не нужны. Без инструментов и Docker завершается ошибкой |
 | `make stop` | `docker compose down`: удаляет контейнеры и сеть только этого проекта; тома `prometheus-data` и `alertmanager-data`, данные и модель сохраняются |
 | `make switch SCENARIO=S3 [INTENSITY=70]` | Переключение сценария экспортёра |
 | `make help` | Список команд |
@@ -196,7 +199,7 @@ make stop
 
 | Этап | Команда | Модуль | Результат |
 |---|---|---|---|
-| 1. Исходный датасет | `make dataset` | `sha256sum -c data/raw/SHA256SUMS` | Наличие и целостность XLS |
+| 1. Исходный датасет | `make dataset` | `src.tasks dataset`: SHA-256 по `data/raw/SHA256SUMS`, строго как `sha256sum --strict -c` | Наличие и целостность XLS |
 | 2. Подготовка данных, выборки | `make data` | `src.prepare_data` | `data/processed/{train,reference,current}.csv`, `reports/data_preparation.json` |
 | 3. CV, обучение, порог, метрики Reference | `make train` | `src.train` | `models/`, `reports/cross_validation.json`, `threshold_selection.json`, `reference_metrics.json` |
 | 4. Проверка сохранённой модели | `make verify` | `src.verify_model` | `reports/model_verification.json` |
@@ -204,6 +207,8 @@ make stop
 | 6. Evidently | `make evidently` | `src.monitor_drift` | `reports/evidently/*.html`, `drift_monitoring.json` |
 | 7. Fairness | `make fairness` | `src.evaluate_fairness` | `reports/fairness/` |
 | 8. F1 от PSI и графики | `make quality` | `src.quality_experiment` | `data/processed/quality/`, `reports/quality/` |
+
+Рецепты Makefile — простые вызовы Python без возможностей оболочки, поэтому одинаково выполняются в `cmd.exe` и `sh`; общая логика команд — в `src/tasks.py` (только стандартная библиотека), этапы — существующие модули `src/`. Переопределения задаются в командной строке `make` (`PYTHON`, `VENV`, `PY`, `RAW_DIR`, `PROMTOOL`, `AMTOOL`, `COMPOSE`, `ALERTMANAGER_SECRETS_DIR`, `WAIT_SECONDS`, `REQUEST_TIMEOUT`); пути `PY` и `VENV` — без пробелов. Python в командах `make` работает в режиме UTF-8 (`PYTHONUTF8=1`), а выборки, сценарии и JSON-отчёты записываются с переносом строки LF, поэтому файлы результатов и их SHA-256 не зависят от ОС.
 
 Этапы выполняются строго последовательно, в том числе при `make -j`. При ошибке любого этапа выводится `ОШИБКА [этап] … завершился с кодом N. Следующие этапы не выполнялись.`, `make` возвращает ненулевой код, итоговое сообщение об успехе не печатается; это верно и для `make -k`. Повторный запуск безопасен: подготовка данных и обучение перезаписывают свои файлы теми же значениями (выборки совпадают побайтно, отчёты обучения — без учёта времени выполнения, модель — по деревьям и прогнозам), а модули сценариев, Evidently, fairness и экспериментов формируют комплект во временном каталоге и заменяют прежние файлы только после проверки. Исходный датасет не изменяется. Отдельные команды не запускают предыдущие этапы и требуют их результатов; при их отсутствии модуль сообщает причину и завершается с кодом 1.
 
@@ -245,10 +250,10 @@ make stop
 
 ## Подключение Telegram
 
-Токен бота и chat ID в репозитории не хранятся. Alertmanager v0.35.1 читает их из файлов (`bot_token_file`, `chat_id_file`) при каждой отправке; переменные окружения в YAML не подставляются. Каталог с файлами подключается в контейнер только для чтения из `ALERTMANAGER_SECRETS_DIR`, по умолчанию `~/.config/ml-model-monitoring/alertmanager`. Без каталога и обоих непустых файлов `make monitoring` завершается ошибкой, а Compose не создаёт каталог.
+Токен бота и chat ID в репозитории не хранятся. Alertmanager v0.35.1 читает их из файлов (`bot_token_file`, `chat_id_file`) при каждой отправке; переменные окружения в YAML не подставляются. Каталог с файлами подключается в контейнер только для чтения из `ALERTMANAGER_SECRETS_DIR`, по умолчанию `~/.config/ml-model-monitoring/alertmanager` (в Windows — `%USERPROFILE%\.config\ml-model-monitoring\alertmanager`). Без каталога и обоих непустых файлов `make monitoring` завершается ошибкой, а Compose не создаёт каталог. `make` передаёт путь в Compose сам; при запуске `docker compose` без `make` в Windows задайте его явно: `$env:ALERTMANAGER_SECRETS_DIR = "$env:USERPROFILE\.config\ml-model-monitoring\alertmanager"` — подстановка `${HOME}` в `docker-compose.yml` в Windows не работает.
 
 1. Создайте бота у `@BotFather` и отправьте ему сообщение из нужного чата. Числовой chat ID можно получить методом `getUpdates` Bot API; ответ содержит идентификаторы, не публикуйте его.
-2. Создайте каталоги и два файла **в текстовом редакторе**, а не аргументами команд, чтобы значения не попали в историю оболочки:
+2. Создайте каталоги и два файла **в текстовом редакторе**, а не аргументами команд, чтобы значения не попали в историю оболочки. Linux:
 
    ```bash
    install -d -m 700 ~/.config/ml-model-monitoring
@@ -264,7 +269,21 @@ make stop
    ```
 
    Ожидаются права `700` и `711` у каталогов, `644` и `regular file` у файлов. Символьные ссылки не используйте: цель ссылки вне каталога в контейнере недоступна. Каталог с правами 700 закрывает доступ остальным пользователям хоста; Alertmanager в контейнере работает от `nobody`, и ему достаточно прохода по каталогу (`x`) и чтения файлов (`r`). Если секреты лежат в другом месте, закрытым (700) должен быть его родительский каталог. Схема рассчитана на rootful Docker в Linux без переназначения пользователей; в rootless Docker, при `userns-remap`, в Docker Desktop и при SELinux (метка `:z`) фактический доступ может отличаться — тогда выдайте чтение пользователю, соответствующему `nobody` контейнера, через ACL.
-3. Не показывайте токен и chat ID на скриншотах, в журналах и отчётах; не запускайте Alertmanager с `--log.level=debug` — на этом уровне в журнал попадает chat ID. Пользователь `root` и участники группы `docker` хоста могут прочитать файлы реквизитов.
+
+   Windows (PowerShell):
+
+   ```powershell
+   $dir = "$env:USERPROFILE\.config\ml-model-monitoring\alertmanager"
+   New-Item -ItemType Directory -Force $dir | Out-Null
+   New-Item -ItemType File "$dir\telegram_bot_token", "$dir\telegram_chat_id" | Out-Null
+   notepad "$dir\telegram_bot_token"     # токен, одна строка; сохранить в UTF-8 без BOM
+   notepad "$dir\telegram_chat_id"       # числовой chat ID, одна строка
+   Get-ChildItem -Force $dir | Select-Object Name, Length, LinkType
+   (Get-Acl $dir).Access | Select-Object IdentityReference, FileSystemRights, IsInherited
+   ```
+
+   Файлы создаются заранее, иначе Блокнот добавит к имени `.txt`. Ожидаются два обычных файла (`LinkType` пуст) ненулевой длины; доступ к каталогу — только у вашей учётной записи, `SYSTEM` и `Administrators` (права профиля пользователя наследуются). Не размещайте реквизиты в общих, сетевых и синхронизируемых каталогах. Права POSIX в Windows не применяются: Docker Desktop предоставляет подключённые файлы контейнеру для чтения, доступ к ним на хосте ограничивает ACL профиля.
+3. Не показывайте токен и chat ID на скриншотах, в журналах и отчётах; не запускайте Alertmanager с `--log.level=debug` — на этом уровне в журнал попадает chat ID. Пользователь `root` и участники группы `docker` хоста (в Windows — администраторы и пользователи Docker Desktop) могут прочитать файлы реквизитов.
 
 Проверка доступности реквизитов пользователю контейнера без вывода содержимого:
 
@@ -275,6 +294,8 @@ docker compose exec -T alertmanager sh -c 'id -un; for f in /etc/alertmanager/se
 curl -fsS http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications_(failed_)?total\{integration="telegram"'
 ```
 
+В Windows используйте PowerShell и однострочный вариант без переносов `\` и двойных кавычек: `docker compose exec -T alertmanager sh -c 'id -un; for f in /etc/alertmanager/secrets/telegram_bot_token /etc/alertmanager/secrets/telegram_chat_id; do if test -r $f && test -s $f; then echo $f: readable; else echo $f: NOT readable; fi; done'` и `curl.exe -fsS http://127.0.0.1:9093/metrics | Select-String 'alertmanager_notifications_(failed_)?total\{integration="telegram"'`.
+
 Ожидается `nobody` и `readable` для обоих файлов; после уведомлений счётчик `alertmanager_notifications_total{integration="telegram"}` растёт, а `failed_total` остаётся 0. Счётчик подтверждает успешный ответ Telegram API; получение подтверждается сообщением в чате. Если файл недоступен, исправьте права и выполните `docker compose restart alertmanager`.
 
 ## Переключение сценариев
@@ -284,7 +305,7 @@ curl -fsS http://127.0.0.1:9093/metrics | grep -E 'alertmanager_notifications_(f
 ```bash
 make switch SCENARIO=S0                  # S0, S1, S2 или основной S3 (интенсивность 50%)
 make switch SCENARIO=S3 INTENSITY=70     # уровень S3: 0, 10, …, 100
-# то же без make: .venv/bin/python -m src.metrics_exporter switch S3 --intensity 70
+# то же без make: .venv/bin/python -m src.metrics_exporter switch S3 --intensity 70  (Windows: .venv\Scripts\python)
 ```
 
 Команда проверяет значение и атомарно заменяет файл; некорректный сценарий отклоняется с кодом ошибки. Ожидаемые F1: S0 0,5524, S1 0,5549, S2 0,6411, S3 0,5083, S3 70% 0,4858. Алерт `ModelF1Degradation` появляется в Firing через 40–60 с после переключения на уровень ниже порога, сообщение — примерно через 10 с после этого. Метки `scenario` и `intensity` входят в ряд F1, поэтому смена уровня S3 при активном алерте завершает прежний алерт и начинает новый; `alert … --state firing --scenario S3` ждёт экземпляр уровня, который публикует экспортёр, и в Prometheus, и в Alertmanager: прежний уровень не засчитывается, даже пока обе системы ещё показывают его экземпляр (после `make switch` — до 20 с: опрос экспортёра и вычисление правил раз в 10 с). Ожидание `--state inactive` и алерта `ModelMetricsUnavailable` экспортёр не читает.
@@ -320,6 +341,7 @@ docker compose logs --since 15m model-exporter
 make test
 # или отдельно:
 .venv/bin/python -m pytest -q -ra
+# Windows: .venv\Scripts\python -X utf8 -m pytest -q -ra
 ```
 
 | Файл | Что проверяется |
@@ -329,21 +351,23 @@ make test
 | `tests/test_evidently.py`, `test_monitor_drift.py` | PSI Evidently, обнаружение дрейфа `AGE` и Target Drift, согласованность входных отчётов |
 | `tests/test_fairness.py` | DPD, DI, TPR, FPR на вручную рассчитанных примерах, границы правила четырёх пятых, неопределённые показатели, согласованность CSV и JSON |
 | `tests/test_quality_monitoring.py` | Эксперименты F1 от PSI, экспортёр: F1 по порогу из метаданных, переключение сценариев, отсутствие F1 при ошибках и восстановление; правила Prometheus и `promtool` |
-| `tests/test_makefile.py` | Порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; отказ без окружения; проверка контрольной суммы датасета; отсутствие обучения в `make monitoring`; ограниченное ожидание готовности и отказ при неготовности; проверка конфигураций без каталога реквизитов Telegram; подключение правил проверяемого проекта и отказ при коде 0 без найденных правил; удаление временного каталога при ошибке и прерывании; локальная проверка шаблонов `monitoring/templates`; с настоящими `promtool` и `amtool` — загрузка двух правил и отказ при неизвестном поле `prometheus.yml`; `make stop` без удаления томов |
-| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, медленная передача заголовков и тела, прокси из окружения, некорректные ответы API, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; подтверждение нормы (`--healthy`), недоступный API не считается завершением алерта; ожидание Firing с фильтром сценария и завершения алерта; неполные ответы API, неизвестные, подавленные и необработанные алерты; метрики экспортёра с повреждёнными метками, NaN, Inf и значениями вне [0, 1], повторяющиеся ряды и неоднозначный порог; расхождение экспортёра и Prometheus при смене сценария; повторная проверка готовности сервисов, цели и правил в каждой попытке; сопоставление экземпляров алерта Prometheus и Alertmanager по меткам и с текущим уровнем экспортёра, в том числе при смене уровня S3, когда обе системы ещё показывают прежний экземпляр; недоступный экспортёр и некорректные метрики при ожидании Firing; независимость `inactive` и `ModelMetricsUnavailable` от экспортёра; ошибка правила при ожидании алерта; общий срок при зависшем последнем запросе и нескольких медленных ответах; прерывание медленного ответа HTTP/1.0 и `Connection: close`; интенсивность основного S3 вне уровней эксперимента (`--corruption-rate 0.25`) |
+| `tests/test_makefile.py` | Переносимость рецептов: только вызовы Python, без Bash, оболочки и команд Linux; пути Python для Windows и Linux. С `make`: порядок этапов `make all`, в том числе при `-j4`; остановка после сбоя этапа при `-k`; последовательное выполнение нескольких целей; отказ без окружения; проверка контрольной суммы датасета; `make monitoring` без обучения; `make stop` и `make switch`; `make help` до `make setup` |
+| `tests/test_tasks.py` | Команды Makefile (`src/tasks.py`) в Windows и Linux: порядок этапов и остановка при ошибке с кодом этапа; строгий разбор `SHA256SUMS`; пути окружения Python; требование Python 3.12; мониторинг без обучения, ограниченное ожидание готовности и отказ при неготовности, предварительные условия, каталог реквизитов без переменной `HOME`; права конфигураций в Linux; остановка без удаления томов; проверка конфигураций без каталога реквизитов Telegram, на копиях правил и шаблонов проверяемого проекта, отказ при коде 0 без найденных правил и при ошибке `amtool`, удаление временного каталога при ошибке, Ctrl+C и (POSIX) сигналах; с настоящими `promtool` и `amtool` — загрузка двух правил и отказ при неизвестном поле `prometheus.yml` |
+| `tests/test_line_endings.py` | Перенос строки LF в выборках, сценариях и JSON-отчётах независимо от ОС |
+| `tests/test_monitoring_check.py` | Ожидание готовности на локальном HTTP-сервере: штатное завершение, зависший запрос к `/-/ready`, `/metrics` и API Prometheus, медленная передача заголовков и тела, прокси из окружения, некорректные ответы API, недоступный сервис, отсутствие `ml_model_f1_score` или `ml_model_f1_reference`, цель down, не загруженные или не вычисленные правила, отсутствие рядов в Prometheus, другой сценарий; подтверждение нормы (`--healthy`), недоступный API не считается завершением алерта; ожидание Firing с фильтром сценария и завершения алерта; неполные ответы API, неизвестные, подавленные и необработанные алерты; метрики экспортёра с повреждёнными метками, NaN, Inf и значениями вне [0, 1], повторяющиеся ряды и неоднозначный порог; расхождение экспортёра и Prometheus при смене сценария; повторная проверка готовности сервисов, цели и правил в каждой попытке; сопоставление экземпляров алерта Prometheus и Alertmanager по меткам и с текущим уровнем экспортёра, в том числе при смене уровня S3, когда обе системы ещё показывают прежний экземпляр; недоступный экспортёр и некорректные метрики при ожидании Firing; независимость `inactive` и `ModelMetricsUnavailable` от экспортёра; ошибка правила при ожидании алерта; общий срок при зависшем последнем запросе и нескольких медленных ответах; прерывание медленного ответа HTTP/1.0 и `Connection: close`; отсутствие запроса после отмены (сервер не получает GET); зависшее разрешение имени не накапливает потоки; интенсивность основного S3 вне уровней эксперимента (`--corruption-rate 0.25`) |
 
-Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; полный набор выполняется после `make all` при установленных инструментах. Результаты `make all` используются целиком. Например, `test_fairness_on_project_data` пропускается, только если нет хотя бы одного из файлов `data/processed/reference.csv`, модели, `reports/drift/scenarios.json` и `degradation_experiment.json`; если они есть, а другие результаты (выборки сценариев, отчёты) отсутствуют или повреждены, тест завершается ошибкой, а не пропускается: неполный комплект результатов считается ошибкой. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
+Часть тестов использует результаты `make all` (`data/processed/`, `models/`, `reports/`), `promtool` в PATH или `make` и без них пропускается с указанием причины; в Windows без режима разработчика пропускаются 4 теста защиты от символьных ссылок (создать ссылку там не может ни тест, ни пользователь), а 2 теста прерывания сигналами POSIX заменяет проверка Ctrl+C; полный набор выполняется после `make all` при установленных инструментах. Результаты `make all` используются целиком. Например, `test_fairness_on_project_data` пропускается, только если нет хотя бы одного из файлов `data/processed/reference.csv`, модели, `reports/drift/scenarios.json` и `degradation_experiment.json`; если они есть, а другие результаты (выборки сценариев, отчёты) отсутствуют или повреждены, тест завершается ошибкой, а не пропускается: неполный комплект результатов считается ошибкой. Фактические результаты — в [experiment_results.md](docs/experiment_results.md#воспроизводимость).
 
-Правила проверяются `promtool test rules` по `monitoring/tests/model_alerts_test.yml`: нормальный F1, нарушение короче `for`, устойчивое снижение и восстановление, недоступность экспортёра, отсутствие F1 при `up = 1`. `prometheus.yml` подключает правила по пути контейнера `/etc/prometheus/rules/*.yml`, поэтому локальный `promtool check config` проверяет временную копию `prometheus.yml`, в которой этот путь указывает на `monitoring/rules` проверяемого проекта; в Compose проверяется исходный файл в контейнере. В обоих случаях `make test` требует в выводе строки `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`: код 0 без них означает, что шаблон `rule_files` не нашёл файлов. `alertmanager.yml` подключает шаблон по пути контейнера `/etc/alertmanager/templates/*.tmpl`; шаблон, не найденный по этому пути, `amtool` пропускает без ошибки, поэтому локально проверяется временная копия, где путь указывает на `monitoring/templates`. Временные копии удаляются и при ошибке, и при прерывании. `amtool check-config` не читает файлы токена и chat ID (требуется только, чтобы `bot_token_file` и `chat_id_file` были заданы); при проверке образом Compose вместо каталога реквизитов подключается пустой временный каталог, поэтому `make test` выполняется до подготовки реквизитов Telegram. Prometheus и Alertmanager в контейнерах читают конфигурации от `nobody`; при клонировании с `umask 077` файлы недоступны, поэтому `make monitoring` и `make test` выставляют права 644 на файлы конфигураций, правил, тестов и шаблона и 755 на их каталоги. Экспортёр работает от `root` контейнера; при `userns-remap` и `umask 077` он не прочитает данные проекта — используйте rootful или rootless Docker.
+Правила проверяются `promtool test rules` по `monitoring/tests/model_alerts_test.yml`: нормальный F1, нарушение короче `for`, устойчивое снижение и восстановление, недоступность экспортёра, отсутствие F1 при `up = 1`. `prometheus.yml` подключает правила по пути контейнера `/etc/prometheus/rules/*.yml`, поэтому локальный `promtool check config` проверяет временную копию `prometheus.yml`, в которой этот путь указывает на `monitoring/rules` проверяемого проекта; в Compose проверяется исходный файл в контейнере. В обоих случаях `make test` требует в выводе строки `SUCCESS: 1 rule files found` и `SUCCESS: 2 rules found`: код 0 без них означает, что шаблон `rule_files` не нашёл файлов. `alertmanager.yml` подключает шаблон по пути контейнера `/etc/alertmanager/templates/*.tmpl`; шаблон, не найденный по этому пути, `amtool` пропускает без ошибки, поэтому локально проверяется временная копия, где путь указывает на `monitoring/templates`. Временные копии удаляются и при ошибке, и при прерывании. `amtool check-config` не читает файлы токена и chat ID (требуется только, чтобы `bot_token_file` и `chat_id_file` были заданы); при проверке образом Compose вместо каталога реквизитов подключается пустой временный каталог, поэтому `make test` выполняется до подготовки реквизитов Telegram. Prometheus и Alertmanager в контейнерах читают конфигурации от `nobody`; при клонировании с `umask 077` файлы недоступны, поэтому в Linux `make monitoring` и `make test` выставляют права 644 на файлы конфигураций, правил, тестов и шаблона и 755 на их каталоги; в Windows права POSIX не применяются, доступ к подключённым файлам предоставляет Docker Desktop. Локальные `promtool` и `amtool` в Windows — `promtool.exe` и `amtool.exe` из официальных архивов `prometheus-3.13.5.windows-amd64.zip` и `alertmanager-0.35.1.windows-amd64.zip` (GitHub Releases, сверка по `sha256sums.txt`) в PATH или `.venv\Scripts`; без них `make test` проверяет конфигурации образами Compose. Экспортёр работает от `root` контейнера; при `userns-remap` и `umask 077` он не прочитает данные проекта — используйте rootful или rootless Docker.
 
 ## Запуск модулей без Makefile
 
-Пакетная часть — этапы `make all` по порядку:
+Пакетная часть — этапы `make all` по порядку. В Windows задайте `$env:PYTHONUTF8 = 1` (как делает `make`): иначе при выводе в файл или канал кодировка консоли по умолчанию может не вместить кириллицу сообщений.
 
 ```bash
-python3.12 -m venv .venv && source .venv/bin/activate
+python3.12 -m venv .venv && source .venv/bin/activate   # Windows: py -3.12 -m venv .venv; .venv\Scripts\Activate.ps1; $env:PYTHONUTF8 = 1
 python -m pip install -r requirements.txt
-(cd data/raw && sha256sum --strict -c SHA256SUMS)
+python -m src.tasks dataset                             # SHA-256 исходного датасета
 python -m src.prepare_data && python -m src.train && python -m src.verify_model
 python -m src.generate_drift      # --age-shift 5 --target-rate 0.40 --corruption-rate 0.50 --random-state 42
 python -m src.monitor_drift
@@ -355,9 +379,12 @@ python -m src.quality_experiment
 
 ```bash
 python -m src.metrics_exporter switch S0
+# Только Linux: Prometheus и Alertmanager читают конфигурации от nobody.
 chmod 644 monitoring/prometheus.yml monitoring/alertmanager.yml monitoring/rules/*.yml \
-  monitoring/templates/*.tmpl monitoring/tests/*.yml        # Prometheus и Alertmanager читают их от nobody
+  monitoring/templates/*.tmpl monitoring/tests/*.yml
 chmod 755 monitoring/rules monitoring/templates monitoring/tests
+# Только Windows: путь к реквизитам для Compose (раздел «Подключение Telegram»).
+# $env:ALERTMANAGER_SECRETS_DIR = "$env:USERPROFILE\.config\ml-model-monitoring\alertmanager"
 docker compose up -d                                        # Prometheus, Alertmanager, model-exporter
 python -m src.monitoring_check ready --scenario S0 --healthy
 ```
@@ -397,4 +424,5 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
-- Испытания относятся к конкретным ревизиям ([experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга)): `make all` и `make test` — `1cf72a8` (388 тестов без пропусков); сервисы мониторинга в испытательной конфигурации Compose — `1cf72a8`; исходные `make monitoring` (дважды) и `make stop` — `6a96b3a` с защитным файлом Compose и образом экспортёра, собранным без сети; доставка в Telegram — 02.12.2026 и `8a71e8d`. Запуск неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Изменённая после этих испытаний проверка `src.monitoring_check`, которую вызывает `make monitoring`, проверена тестами на локальном HTTP-сервере, с реальными сервисами — нет.
+- Испытания относятся к конкретным ревизиям ([experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга)): `make all` и `make test` — `1cf72a8` (388 тестов без пропусков); сервисы мониторинга в испытательной конфигурации Compose — `1cf72a8`; исходные `make monitoring` (дважды) и `make stop` — `6a96b3a` с защитным файлом Compose и образом экспортёра, собранным без сети; доставка в Telegram — 02.12.2026 и `8a71e8d`. Запуск неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Изменённая после этих испытаний проверка `src.monitoring_check`, которую вызывает `make monitoring`, проверена тестами на локальном HTTP-сервере, с реальными сервисами — нет. Makefile и `src/tasks.py`, заменившие рецепты Bash, проверены тестами модуля без `make`; тесты `make` и все команды в Windows ещё не выполнялись.
+- `getaddrinfo` нельзя прервать: при зависшем разрешении имени команда `src.monitoring_check` завершается в срок, но поток разрешения остаётся до его конца (не более одного на адрес). Для адресов по умолчанию (`127.0.0.1`) разрешения имени нет.
