@@ -98,20 +98,29 @@ def compose_command():
     return shlex.split(value, posix=not WINDOWS) if value else ["docker", "compose"]
 
 
-def secrets_dir():
-    """Каталог реквизитов Telegram: ALERTMANAGER_SECRETS_DIR или каталог по умолчанию.
+# Каталог реквизитов по умолчанию относительно домашнего каталога, как в docker-compose.yml.
+SECRETS_SUFFIX = "/.config/ml-model-monitoring/alertmanager"
 
-    Значение по умолчанию вычисляется здесь, а не в docker-compose.yml: в Windows переменная
-    HOME обычно не задана, и подстановка ${HOME} в Compose дала бы неверный путь.
-    """
+
+def secrets_location():
+    """Каталог реквизитов Telegram строкой — та же, что подставляет docker-compose.yml:
+    ALERTMANAGER_SECRETS_DIR, иначе ${HOME:-${USERPROFILE}} и SECRETS_SUFFIX. Поэтому команды
+    docker compose без make (stop, start, exec, up) получают тот же путь и не пересоздают
+    Alertmanager с другим подключением; в Windows HOME обычно не задан."""
     value = os.environ.get("ALERTMANAGER_SECRETS_DIR")
     if value:
-        return Path(value)
-    return Path.home() / ".config" / "ml-model-monitoring" / "alertmanager"
+        return value
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(Path.home())
+    return home + SECRETS_SUFFIX
+
+
+def secrets_dir():
+    return Path(secrets_location())
 
 
 def compose_env(secrets=None):
-    return {**os.environ, "ALERTMANAGER_SECRETS_DIR": str(secrets or secrets_dir())}
+    return {**os.environ,
+            "ALERTMANAGER_SECRETS_DIR": str(secrets) if secrets else secrets_location()}
 
 
 def run(command, *, env=None, capture=False, quiet=False):
@@ -350,7 +359,7 @@ def monitoring(timeout, request_timeout):
         path = secrets / name
         if not path.is_file() or path.stat().st_size == 0:
             fail(f"ОШИБКА: файл реквизитов {name} отсутствует или пуст (README, «Telegram»).")
-    compose, env = compose_command(), compose_env(secrets)
+    compose, env = compose_command(), compose_env()
     if run([*compose, "version"], quiet=True).returncode != 0:
         fail("ОШИБКА: Docker Compose v2 не найден.")
     if run(["docker", "info"], quiet=True).returncode != 0:

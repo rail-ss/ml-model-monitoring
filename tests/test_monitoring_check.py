@@ -1405,6 +1405,28 @@ def test_stalled_name_resolution_does_not_accumulate_threads(counting_server, mo
     assert counting_server.received == ["/other", "/resolved"]
 
 
+def test_interrupted_wait_exits_cleanly(stack, capsys, monkeypatch):
+    """Ctrl+C во время ожидания (условие ещё не выполнено) — код 130 и сообщение без
+    трассировки стека; успех не выводится."""
+    fake = stack()  # экспортёр публикует S0, ожидается S3: ожидание не может завершиться
+    attempts = []
+    observe = monitoring_check.observe
+
+    def interrupted(args, deadline):
+        attempts.append(1)
+        if len(attempts) == 3:
+            raise KeyboardInterrupt
+        return observe(args, deadline)
+
+    monkeypatch.setattr(monitoring_check, "observe", interrupted)
+    code, _ = run("ready", fake.url, "--scenario", "S3", timeout="10")
+    captured = capsys.readouterr()
+    assert code == 130
+    assert len(attempts) == 3
+    assert "Прервано" in captured.err and "Traceback" not in captured.err
+    assert "Норма подтверждена" not in captured.out
+
+
 def test_ready_with_stalled_name_resolution_is_bounded(stack, capsys, monkeypatch):
     """Ожидание готовности с зависшим разрешением имени завершается в срок с понятной причиной."""
     fake = stack()

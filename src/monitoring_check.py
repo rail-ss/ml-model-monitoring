@@ -732,6 +732,9 @@ def main(argv=None):
     except CheckError as error:
         print(f"ОШИБКА: {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\nПрервано: ожидание остановлено (Ctrl+C).", file=sys.stderr)
+        return 130
     return 0
 
 

@@ -64,9 +64,13 @@ def copy_project(root, monitoring=False):
     return root
 
 
+# Корень проекта с пробелами и кириллицей, как у рабочих областей в Windows.
+PROJECT_DIR = Path("рабочая область БПМО", "ml-model-monitoring")
+
+
 @pytest.fixture
 def project(tmp_path):
-    return copy_project(tmp_path / "project")
+    return copy_project(tmp_path / PROJECT_DIR)
 
 
 def run_tasks(project, *args, env=None):
@@ -224,7 +228,7 @@ class Recorder:
 
 @pytest.fixture
 def monitoring_project(tmp_path, monkeypatch):
-    root = copy_project(tmp_path / "project", monitoring=True)
+    root = copy_project(tmp_path / PROJECT_DIR, monitoring=True)
     for name in tasks.MONITORING_INPUTS:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("{}", encoding="utf-8")
@@ -290,14 +294,46 @@ def test_monitoring_preconditions(monitoring_project, capsys, breakage, message)
     assert not any("up -d" in line for line in monitoring_project.recorder.lines())
 
 
-def test_default_secrets_dir_does_not_depend_on_home_variable(monkeypatch, tmp_path):
-    """В Windows HOME обычно не задан: каталог по умолчанию строится от профиля пользователя."""
+@pytest.mark.parametrize("home, profile, expected", [
+    ("/home/user", None, "/home/user/.config/ml-model-monitoring/alertmanager"),
+    (None, "C:\\Users\\Пользователь БПМО",
+     "C:\\Users\\Пользователь БПМО/.config/ml-model-monitoring/alertmanager"),
+    ("/home/user", "C:\\Users\\other", "/home/user/.config/ml-model-monitoring/alertmanager"),
+], ids=["linux-home", "windows-profile", "home-first"])
+def test_default_secrets_dir_matches_compose(monkeypatch, home, profile, expected):
+    """Каталог по умолчанию — та же строка, что подставляет docker-compose.yml
+    (${HOME:-${USERPROFILE}}): команды docker compose без make получают то же подключение."""
     monkeypatch.delenv("ALERTMANAGER_SECRETS_DIR", raising=False)
-    monkeypatch.delenv("HOME", raising=False)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "профиль"))
-    expected = tmp_path / "профиль" / ".config" / "ml-model-monitoring" / "alertmanager"
-    assert tasks.secrets_dir() == expected
-    assert tasks.compose_env()["ALERTMANAGER_SECRETS_DIR"] == str(expected)
+    for name, value in (("HOME", home), ("USERPROFILE", profile)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert tasks.secrets_location() == expected
+    assert tasks.compose_env()["ALERTMANAGER_SECRETS_DIR"] == expected
+    monkeypatch.setenv("ALERTMANAGER_SECRETS_DIR", "D:\\секреты")
+    assert tasks.compose_env()["ALERTMANAGER_SECRETS_DIR"] == "D:\\секреты"
+
+
+def test_compose_default_secrets_dir_matches_tasks():
+    compose = (config.PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert ("source: ${ALERTMANAGER_SECRETS_DIR:-${HOME:-${USERPROFILE}}"
+            f"{tasks.SECRETS_SUFFIX}}}") in compose
+
+
+def test_monitoring_and_stop_pass_same_default_secrets_dir(monitoring_project, monkeypatch):
+    """Без ALERTMANAGER_SECRETS_DIR make monitoring и make stop передают Compose одну и ту же
+    строку — ту, что Compose вычисляет сам для прямых команд."""
+    home = monitoring_project.root.parent / "домашний каталог"
+    location = str(home) + tasks.SECRETS_SUFFIX
+    shutil.copytree(monitoring_project.secrets, location)
+    monkeypatch.delenv("ALERTMANAGER_SECRETS_DIR")
+    monkeypatch.setenv("HOME", str(home))
+    assert tasks.main(["monitoring"]) == 0
+    assert tasks.main(["stop"]) == 0
+    passed = {env["ALERTMANAGER_SECRETS_DIR"] for line, env in monitoring_project.recorder.calls
+              if env and "compose" in line}
+    assert passed == {location}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="права POSIX применяются только в Linux")
