@@ -18,7 +18,7 @@ from prometheus_client.parser import text_string_to_metric_families
 import src.generate_drift as generate_drift
 import src.metrics_exporter as exporter
 import src.quality_experiment as quality
-from src import config
+from src import config, monitoring_check
 from src.artifacts import read_json, sha256_file, write_json
 from src.data import load_split, save_splits, split_dataset
 from src.drift import DriftParameterError, corruption_order, rate_percent, selected_count
@@ -418,6 +418,28 @@ def test_boundary_main_s3_rates_from_generator(tmp_path, rate, level, label):
     main = read_json(root / "drift_reports" / "degradation_experiment.json")["main_s3"]
     assert main["same_data_as_level"] == level
     assert _http_scores(root) == [({"scenario": "S3", "intensity": label}, main["f1"])]
+
+
+def test_main_s3_rate_outside_quality_levels_passes_monitoring_check(tmp_path):
+    """--corruption-rate 0.25: экспортёр публикует intensity="25", и src.monitoring_check
+    принимает его /metrics, а не считает метку нарушением контракта экспортёра."""
+    root = _synthetic_project(tmp_path, corruption_rate=0.25, min_f1_drop=0.0)
+    main = read_json(root / "drift_reports" / "degradation_experiment.json")["main_s3"]
+    assert 25 not in config.QUALITY_S3_INTENSITIES
+    scenario_file = root / "scenario.json"
+    exporter.write_scenario(scenario_file, "S3")
+    collector = exporter.ModelQualityCollector(scenario_file, root / "processed", root / "models",
+                                               root / "drift_reports", root / "quality_reports")
+    server, thread = start_http_server(0, "127.0.0.1", exporter.build_registry(collector))
+    try:
+        state, _ = monitoring_check.exporter_metrics(f"http://127.0.0.1:{server.server_port}",
+                                                     monitoring_check.Deadline(30))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    assert (state.scenario, state.intensity) == ("S3", "25")
+    assert state.f1 == pytest.approx(main["f1"])
 
 
 def test_quality_level_with_inconsistent_rate_is_not_published(project, tmp_path):

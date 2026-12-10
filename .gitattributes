@@ -1,0 +1,6 @@
+# Переносы строк LF и в Windows, и в Linux независимо от core.autocrlf: конфигурации
+# подключаются в Linux-контейнеры, контрольные суммы и выписки сверяются побайтно.
+* text=auto eol=lf
+*.xls binary
+*.png binary
+*.cbm binary

@@ -1,0 +1,41 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "1cf72a8d4d0de712039fab34ae942393e39c04a6",
+  "tree": "b682d82bdd6e5f0765999f3d3233b8efb2e8835d",
+  "scope": "make all — полный цикл с обучением модели из оригинального датасета — и make test: pytest и проверки конфигураций мониторинга локальными promtool и amtool",
+  "configuration": "Контейнер без доступа к сети; исходные Makefile и тесты ревизии",
+  "results": {
+    "artifact-integrity": "PASS",
+    "artifact-save": "PASS",
+    "container-policy": "PASS",
+    "image-identity": "PASS",
+    "make-all": "PASS",
+    "make-test": "PASS",
+    "negative-prometheus": "PASS",
+    "offline-venv": "PASS",
+    "pytest": "PASS",
+    "resource-policy": "PASS",
+    "rootless-runtime": "PASS",
+    "runtime-cleanup": "PASS",
+    "source-integrity": "PASS",
+    "tool-versions": "PASS"
+  },
+  "metrics": {
+    "pytest": {
+      "errors": 0,
+      "failed": 0,
+      "passed": 388,
+      "skipped": 0,
+      "xfailed": 0,
+      "xpassed": 0
+    }
+  },
+  "summary": {
+    "PASS": 14
+  },
+  "limitations": [
+    "Командная строка, значения метрик модели и журналы в отчёт не включены",
+    "Docker Compose, make monitoring, make stop и доставка в Telegram не проверялись"
+  ]
+}
