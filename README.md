@@ -111,7 +111,7 @@ flowchart LR
     ├── demo_script.md         сценарий демонстрации, вопросы и ответы
     ├── images/                графики, скриншоты Evidently, Prometheus и Alertmanager
     ├── evidence/issue-6/      скриншоты испытаний Prometheus, Alertmanager и Telegram
-    └── evidence/issue-7/      выписки из отчётов испытаний ревизий 8a71e8d, 1cf72a8, 6a96b3a
+    └── evidence/issue-7/      выписки из отчётов испытаний ревизий 8a71e8d, 1cf72a8, 6a96b3a, 64cc453
 ```
 
 | Каталог или файл | Содержимое | Хранение |
@@ -127,7 +127,7 @@ flowchart LR
 - Windows 10/11 x64 или Linux x86-64; Git; GNU Make 4.x в PATH (в Windows — сборка GNU Make для Windows). Bash, coreutils и WSL не нужны: рецепты Makefile вызывают только Python.
 - CPython 3.12 с модулями venv и pip (проверено на 3.12.3 в Linux); доступ к PyPI при `make setup`. В Windows `make setup` использует `py -3.12` — Python 3.12 устанавливается рядом с другими версиями, другие версии не мешают. Зависимости зафиксированы в `requirements.txt` для обеих ОС: `uvloop` ставится только в Linux, `colorama` — только в Windows (как их объявляют `uvicorn[standard]` и `typer`, `rich-click`, `tqdm`, `pytest`).
 - Для мониторинга: в Linux — Docker Engine 28 или новее, в Windows — Docker Desktop с Linux-контейнерами (механизм WSL 2); Compose v2, доступ к демону Docker, свободные порты 9090, 9093 и 8000 на 127.0.0.1, доступ контейнеров к `api.telegram.org:443`, бот Telegram.
-- Работа непосредственно в Windows реализована, но ещё не подтверждена испытаниями: результаты испытаний в [experiment_results.md](docs/experiment_results.md#сквозная-проверка-мониторинга) получены в Linux.
+- Работа непосредственно в Windows реализована, но не подтверждена испытаниями; эти проверки отложены ([experiment_results.md, «Испытания ревизии 64cc453»](docs/experiment_results.md#испытания-ревизии-64cc453)). Результаты испытаний получены в Linux, в том числе в Linux-контейнере под Docker Desktop.
 - На 4-ядерном CPU `make setup` занимает около 2 минут при пустом кэше pip, `make all` — около 3 минут.
 
 ## Быстрый старт из чистого клона
@@ -410,7 +410,7 @@ labels = model.predict(data)                          # proba >= порога и
 | [docs/demo_script.md](docs/demo_script.md) | Подготовка и ход демонстрации, время срабатывания алертов, вопросы и ответы |
 | [docs/images/](docs/images/) | Графики F1 от PSI, fairness, скриншоты отчётов Evidently; скриншоты Prometheus и Alertmanager при S3 (ревизия `1cf72a8`): цели up, `ModelF1Degradation` в Firing |
 | [docs/evidence/issue-6/](docs/evidence/issue-6/) | Скриншоты Prometheus, Alertmanager и Telegram из контейнерных испытаний мониторинга 02.12.2026; FIRING и RESOLVED обоих алертов в Telegram (`07-telegram-channel.png`) — композиция снимков испытания канала на синтетических алертах |
-| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d`, `1cf72a8` и `6a96b3a` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы, исходные `make monitoring` и `make stop` |
+| [docs/evidence/issue-7/](docs/evidence/issue-7/) | Обезличенные выписки из отчётов испытаний ревизий `8a71e8d`, `1cf72a8`, `6a96b3a` и `64cc453` со статусами проверок: `make all`, `make test`, сервисы мониторинга в контейнерах, веб-интерфейсы, исходные `make monitoring` и `make stop`, команды ожидания с реальными сервисами |
 
 ## Ограничения
 
@@ -422,5 +422,5 @@ labels = model.predict(data)                          # proba >= порога и
 - `ModelMetricsUnavailable` обнаруживает отсутствие метрики, а не устаревшее значение; от устаревших значений защищает экспортёр, который при ошибке не публикует F1. Подмена файла выборки с сохранением inode, размера и времени изменения без пересчёта не обнаруживается.
 - PSI и fairness не экспортируются в Prometheus; нет Grafana, других каналов уведомлений и автоматического переобучения.
 - Секреты Telegram защищены правами файловой системы хоста; `root` и группа `docker` имеют к ним доступ.
-- Испытания относятся к конкретным ревизиям ([experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга)): `make all` и `make test` — `1cf72a8` (388 тестов без пропусков); сервисы мониторинга в испытательной конфигурации Compose — `1cf72a8`; исходные `make monitoring` (дважды) и `make stop` — `6a96b3a` с защитным файлом Compose и образом экспортёра, собранным без сети; доставка в Telegram — 02.12.2026 и `8a71e8d`. Запуск неизменённого `docker-compose.yml` и сборка исходным Dockerfile с загрузкой из PyPI не испытывались. Изменённая после этих испытаний проверка `src.monitoring_check`, которую вызывает `make monitoring`, проверена тестами на локальном HTTP-сервере, с реальными сервисами — нет. Makefile и `src/tasks.py`, заменившие рецепты Bash, проверены тестами модуля без `make`; тесты `make` и все команды в Windows ещё не выполнялись.
+- Испытания относятся к конкретным ревизиям ([experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга)): `make setup`, `make all` и `make test` текущего Makefile — `64cc453` в Linux (575 тестов без пропусков); команды ожидания `src.monitoring_check` с реальными Prometheus, Alertmanager и экспортёром — `64cc453` в испытательном контейнере (одно ожидание завершения алерта закончилось тайм-аутом с неустановленной причиной, повтор пройден); сервисы мониторинга в испытательной конфигурации Compose и веб-интерфейсы — `1cf72a8`; исходные `make monitoring` (дважды) и `make stop` — `6a96b3a` с прежними рецептами Bash, защитным файлом Compose и образом экспортёра, собранным без сети; доставка в Telegram — 02.12.2026 и `8a71e8d`, цепочка уведомлений для Linux с тех пор функционально не менялась. Исходные `make monitoring` и `make stop` текущей реализации, запуск неизменённого `docker-compose.yml`, сборка исходным Dockerfile с загрузкой из PyPI и доставка в Telegram на текущей ревизии не выполнялись: штатный запуск был заблокирован условиями испытаний. Проверки непосредственно в Windows отложены.
 - `getaddrinfo` нельзя прервать: при зависшем разрешении имени команда `src.monitoring_check` завершается в срок, но поток разрешения остаётся до его конца (не более одного на адрес). Для адресов по умолчанию (`127.0.0.1`) разрешения имени нет.
