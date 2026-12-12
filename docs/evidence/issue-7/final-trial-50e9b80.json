@@ -1,0 +1,75 @@
+{
+  "document": "Выписка подтверждённых результатов итогового испытания мониторинга: статусы, коды и длительности перенесены из исходного отчёта summary.json без изменений; исходный отчёт хранится вне репозитория без изменений, его SHA-256 указана ниже",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "50e9b8069e02068769192ad1b48b2ddef8574c0a",
+  "tree": "dd0cd2673833c7edd8e7a336c6b14b05b6d96dc7",
+  "base": "c20c089a8eebd74ebca52b393515a70316d1f7e0",
+  "run": "pr15xd701f6129ff0",
+  "source_report_sha256": "56d458368eceffbb66a49772a63b63dff3c31d6f46e8ab63ea68393f83043755",
+  "result": "PASS",
+  "environment": "Изолированная виртуальная машина Ubuntu 24.04: Docker Engine 29.1.3, Docker Compose 2.40.3, Python 3.12; без доступа к внешней сети",
+  "conditions": [
+    "Исходные цели Makefile; к docker-compose.yml временно добавлен защитный файл Compose: изолированная сеть Docker, локальные образы без скачивания и сборки, корневая ФС только для чтения, ограничение capabilities, no-new-privileges, временные каталоги, искусственные реквизиты Telegram",
+    "Образ экспортёра собран на исходном базовом образе python:3.12.3-slim из проверенных локальных wheel-файлов; изменён только способ получения зависимостей",
+    "Модель, выборки и отчёты make all — подготовленный комплект из 67 файлов с проверкой SHA-256; модель не переобучалась",
+    "Функциональный код проекта не изменялся"
+  ],
+  "inputs": {
+    "files_verified": 67,
+    "wheels_verified": 95,
+    "local_images": {
+      "prometheus": "sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9",
+      "alertmanager": "sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36",
+      "model-exporter": "sha256:e31fb5c93a7349e6b4c7be898c4b87d4fb293e98baf6adf7dd709c675b37bfcf",
+      "base": "sha256:afc139a0a640942491ec481ad8dda10f2c5b753f5c969393b12480155fe15a63"
+    }
+  },
+  "steps": [
+    {"check": "Git HEAD и tree, 67 входных файлов, включая модель, 95 wheel-файлов", "status": "PASS"},
+    {"check": "Версии Docker Engine и Compose, четыре локальных образа", "status": "PASS"},
+    {"check": "Итоговая конфигурация Compose: порты, монтирования, capabilities, без скачивания и сборки образов", "status": "PASS"},
+    {"check": "Границы исполнения: только чтение, без Docker-сокета, loopback", "status": "PASS"},
+    {"check": "Окружение .venv из локальных wheel-файлов, pip check", "status": "PASS"},
+    {"check": "make monitoring", "status": "PASS", "exit_code": 0, "seconds": 18.04},
+    {"check": "ready S0 --healthy", "status": "PASS", "exit_code": 0, "seconds": 2.15},
+    {"check": "docker compose up -d того же проекта", "status": "PASS", "exit_code": 0, "seconds": 0.49},
+    {"check": "Повторный запуск сохранил идентификаторы контейнеров", "status": "PASS"},
+    {"check": "make switch S3, 50%", "status": "PASS", "exit_code": 0, "seconds": 13.08},
+    {"check": "ready S3 50%", "status": "PASS", "exit_code": 0, "seconds": 6.30},
+    {"check": "alert ModelF1Degradation firing, S3 50%", "status": "PASS", "exit_code": 0, "seconds": 32.45},
+    {"check": "make switch S0", "status": "PASS", "exit_code": 0, "seconds": 2.97},
+    {"check": "alert ModelF1Degradation inactive", "status": "PASS", "exit_code": 0, "seconds": 14.12},
+    {"check": "ready S0 --healthy", "status": "PASS", "exit_code": 0, "seconds": 0.08},
+    {"check": "Остановка model-exporter", "status": "PASS", "exit_code": 0, "seconds": 0.65},
+    {"check": "alert ModelMetricsUnavailable firing", "status": "PASS", "exit_code": 0, "seconds": 34.29},
+    {"check": "Запуск model-exporter", "status": "PASS", "exit_code": 0, "seconds": 0.35},
+    {"check": "alert ModelMetricsUnavailable inactive", "status": "PASS", "exit_code": 0, "seconds": 12.15},
+    {"check": "ready S0 --healthy, up 0 → 1", "status": "PASS", "exit_code": 0, "seconds": 0.08},
+    {"check": "make stop", "status": "PASS", "exit_code": 0, "seconds": 1.12},
+    {"check": "Контейнеры удалены, оба тома проекта сохранены", "status": "PASS"},
+    {"check": "67 входных файлов не изменились", "status": "PASS"}
+  ],
+  "reported_by_tester": ["Сценарий S0 выбран командой make monitoring автоматически: в исходном отчёте отдельной строкой не выделен"],
+  "seconds_note": "Длительность каждого шага отсчитывается от его запуска; шаги выполнялись последовательно",
+  "f1_observed": {
+    "reference": 0.546181818,
+    "threshold": 0.53,
+    "s0": 0.552374049,
+    "s3_50": 0.508323183,
+    "s0_after_s3": 0.552374049,
+    "s0_after_exporter_restart": 0.552374049
+  },
+  "telegram_delivery": "NOT_RUN: искусственные реквизиты, внешней сети нет",
+  "screenshots": {
+    "run_note": "Снимки 01–08 получены в прогоне pr15xae733934ed6c на той же ревизии и том же комплекте входных файлов, снимок 09 — в прогоне pr15xd701f6129ff0; график 06 построен по сохранённым данным Prometheus прогона pr15xae733934ed6c",
+    "files": [
+      {"source": "01-s0-target.png", "run": "pr15xae733934ed6c", "stored": "docs/images/prometheus_s0_targets_up.png", "sha256": "e028297963f95315ff22b857a13910e7b0f037a10d1a102cb4825b0d15023fa7"},
+      {"source": "02-s3-50-firing.png", "run": "pr15xae733934ed6c", "stored": "docs/images/prometheus_s3_alert_firing.png", "sha256": "284a7e8bae4d416e54b0251ce45bf19b8b948ecf71d60bd685c2215f7b11f1b8"},
+      {"source": "03-s3-50-active.png", "run": "pr15xae733934ed6c", "stored": "docs/images/alertmanager_s3_alert_active.png", "sha256": "9c9e797f8ee66e65e4c8dc52113636893d4be5f26a3a517a9c2159469208f138"},
+      {"source": "06-prometheus-f1-restored.png", "run": "pr15xae733934ed6c", "stored": "docs/images/prometheus_f1_degradation_recovery.png", "source_sha256": "643e31151f5271112f4504ebfff77cfa9023a4acd55d2bbccb03ddbdf10cb06a", "sha256": "ce698193ac36d33598076b38d6094f812c59ac62130ad256ee6dc320ba57b4fc", "processing": "Кадрирование 1587×984 → 810×852 (удалены белая полоса сверху и пустая часть шкалы времени после 16:40); данные графика не изменялись", "query": "max(ml_model_f1_score{job=\"model\"})"},
+      {"source": "07-s0-recovered.png", "run": "pr15xae733934ed6c", "stored": "docs/images/prometheus_s0_recovered.png", "sha256": "6b37e53cdc40a6255308c19f3ef422e8882ff249d90207e7a101b90e9bf4880e"},
+      {"source": "08-unavailable.png", "run": "pr15xae733934ed6c", "stored": "docs/images/prometheus_exporter_unavailable.png", "sha256": "998f1f26bcf4d67003a7ad259d2af2bd0675a207e424d6bfa8d118525da92619"},
+      {"source": "09-recovered.png", "run": "pr15xd701f6129ff0", "stored": "docs/images/prometheus_exporter_recovered.png", "sha256": "15bab5a5ac0c1743f8cc81d286906df0211265a33645e1bcb65eeeb27da78ded"}
+    ]
+  }
+}
