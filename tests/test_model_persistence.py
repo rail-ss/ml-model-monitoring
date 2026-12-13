@@ -1,6 +1,7 @@
 """Группа 3: сохранение и загрузка CatBoost, совпадение вероятностей и прогнозов."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -26,6 +27,9 @@ from src.train import build_metadata, run as run_training
 from src.verify_model import main as verify_main
 from tests.synthetic import FAST_PARAMS, make_processed
 
+# Дочерний процесс выводит сообщения в UTF-8 и вывод читается в UTF-8 на любой ОС: в Windows
+# кодировка по умолчанию (cp1251, cp1252) не совпадала бы или не вмещала кириллицу.
+UTF8_RUN = {"encoding": "utf-8", "env": {**os.environ, "PYTHONUTF8": "1"}}
 THRESHOLD = 0.37
 
 
@@ -123,7 +127,7 @@ def test_training_pipeline_verifies_model_in_separate_process(tmp_path):
     completed = subprocess.run(
         [sys.executable, "-m", "src.verify_model", "--processed-dir", str(processed_dir),
          "--models-dir", str(tmp_path / "models"), "--reports-dir", str(reports_dir)],
-        cwd=config.PROJECT_ROOT, capture_output=True, text=True, check=False,
+        cwd=config.PROJECT_ROOT, capture_output=True, check=False, **UTF8_RUN,
     )
     assert completed.returncode == 0, completed.stderr
     assert "прогнозы совпали: True" in completed.stdout
@@ -306,7 +310,7 @@ def test_verify_cli_rejects_boolean_threshold(verifiable):
     _write_verification_inputs(root, splits, 0.0, False)
     completed = subprocess.run(
         [sys.executable, "-m", "src.verify_model", *_verify_args(root)],
-        cwd=config.PROJECT_ROOT, capture_output=True, text=True, check=False,
+        cwd=config.PROJECT_ROOT, capture_output=True, check=False, **UTF8_RUN,
     )
     assert completed.returncode == 1
     assert "недопустимый selected_threshold" in completed.stderr

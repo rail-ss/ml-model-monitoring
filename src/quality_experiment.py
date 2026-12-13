@@ -177,7 +177,7 @@ def target_rate_sample(current, target_rate, size, random_state):
 def _save_and_reload(frame, staging_dir, final_dir, name):
     """Пишет CSV во временный каталог, перечитывает load_split; PSI и F1 считаются по файлу."""
     path = staging_dir / name
-    frame.to_csv(path, index=False)
+    frame.to_csv(path, index=False, lineterminator="\n")
     reloaded = load_split(path)
     if not reloaded.equals(frame):
         raise DataValidationError(f"Сохранённый файл {name} не совпадает с выборкой")

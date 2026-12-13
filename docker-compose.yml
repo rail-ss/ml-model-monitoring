@@ -13,9 +13,10 @@ services:
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./monitoring/templates:/etc/alertmanager/templates:ro
-      # Токен и chat_id Telegram — вне репозитория, только для чтения.
+      # Токен и chat_id Telegram — вне репозитория, только для чтения. По умолчанию — от HOME,
+      # в Windows, где HOME обычно не задан, — от USERPROFILE (так же вычисляет src/tasks.py).
       - type: bind
-        source: ${ALERTMANAGER_SECRETS_DIR:-${HOME}/.config/ml-model-monitoring/alertmanager}
+        source: ${ALERTMANAGER_SECRETS_DIR:-${HOME:-${USERPROFILE}}/.config/ml-model-monitoring/alertmanager}
         target: /etc/alertmanager/secrets
         read_only: true
         bind:

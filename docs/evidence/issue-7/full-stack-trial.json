@@ -1,0 +1,50 @@
+{
+  "document": "Обезличенная выписка из отчёта испытания: служебные идентификаторы испытательной среды удалены, статусы проверок перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "8a71e8d1fdc8984907a488e28a2afe1760874804",
+  "tree": "c69616d2d48756689e3d70e79d55f8acb5c50490",
+  "scope": "Контейнерное испытание полного стека: Prometheus, Alertmanager, экспортёр, реальная доставка в Telegram",
+  "configuration": "Адаптированная испытательная конфигурация; команды Makefile выполнены в ней",
+  "results": {
+    "approved-images": "PASS",
+    "baseline-s0": "PASS",
+    "cache-reuse": "PASS",
+    "compose-config": "PASS",
+    "compose-down": "PASS",
+    "container-isolation": "PASS",
+    "degradation-pending": "PASS",
+    "degradation-s3": "PASS",
+    "exporter-restarted": "PASS",
+    "exporter-stopped": "PASS",
+    "make-config-check": "PASS",
+    "make-monitoring": "PASS",
+    "make-monitoring-repeat": "PASS",
+    "make-stop": "PASS",
+    "native-degradation-firing": "PASS",
+    "native-degradation-resolved": "PASS",
+    "native-unavailable-firing": "PASS",
+    "native-unavailable-resolved": "PASS",
+    "notification-counters": "PASS",
+    "original-config": "PASS",
+    "recovery-s0": "PASS",
+    "rootful-daemon": "PASS",
+    "runtime-cleanup": "PASS",
+    "scenarios-s1-s2": "PASS",
+    "secret-file-policy": "PASS",
+    "secret-stage-cleanup": "PASS",
+    "snapshot-integrity": "PASS",
+    "telegram-delivery": "PASS",
+    "tls-transport": "PASS",
+    "volumes-retained": "PASS",
+    "web-ui": "BLOCKED"
+  },
+  "summary": {
+    "BLOCKED": 1,
+    "PASS": 30
+  },
+  "limitations": [
+    "Не равнозначно запуску исходных Makefile и docker-compose.yml на машине с локальным Docker",
+    "Веб-интерфейсы Prometheus и Alertmanager в браузере не проверены (web-ui: BLOCKED)",
+    "Значения F1, время срабатывания алертов и журналы в отчёт не включены"
+  ]
+}

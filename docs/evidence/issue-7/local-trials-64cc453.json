@@ -1,0 +1,97 @@
+{
+  "document": "Обезличенная выписка из итогового отчёта локальных испытаний: служебные идентификаторы испытательной среды, томов и каталогов удалены, статусы, коды и длительности перенесены без изменений",
+  "repository": "rail-ss/ml-model-monitoring",
+  "revision": "64cc4534bab1bc268b06e583c0d1a25b2b2f4d4a",
+  "tree": "fd1aeeedd1058666f9d3a512f09a53b5557b20fb",
+  "base": "c20c089a8eebd74ebca52b393515a70316d1f7e0",
+  "environment": "Управление из Windows через Docker Desktop; код проекта, GNU Make, pytest, Prometheus, Alertmanager и экспортёр исполнялись в одном Linux-контейнере amd64 (непривилегированный пользователь, read-only корневая ФС, cap-drop=ALL, no-new-privileges, порты на хост не публиковались, Docker-сокет и реквизиты Telegram не передавались)",
+  "images": {
+    "python:3.12.3-bookworm": "sha256:76831bb094456f98613115be37cc8d4f9ab0d128467726ed3160044c80546437",
+    "prom/prometheus:v3.13.5": "sha256:dc30314819e04a1a3d18d0b37eaa9c8e4e18f33f026e3e2d81bf127c7cddcd55",
+    "prom/alertmanager:v0.35.1": "sha256:9c6c44a21180ab1aad3e3dd94a868ff0ac1870304414593d14bca5066eecf77d"
+  },
+  "runs": {
+    "preparation": {
+      "scope": "Проверка исходной конфигурации Compose и подготовка комплекта файлов стенда",
+      "results": {
+        "compose-config": "PASS",
+        "artifact-extraction": "PASS",
+        "transfer-integrity": "PASS",
+        "no-active-scenario": "PASS",
+        "original-dockerfile-build": "BLOCKED",
+        "make-monitoring-make-stop": "BLOCKED",
+        "unmodified-compose-telegram-delivery": "BLOCKED",
+        "native-windows": "NOT_RUN"
+      },
+      "blocked_reasons": {
+        "original-dockerfile-build": "базовый образ python:3.12.3-slim отсутствовал в среде испытаний",
+        "make-monitoring-make-stop": "не подтверждена граница для процесса, управляющего локальным Docker Engine",
+        "unmodified-compose-telegram-delivery": "не подтверждено избирательное ограничение внешнего доступа сервисов",
+        "native-windows": "не подтверждены границы исполнения Python в Windows"
+      },
+      "artifacts": "67 файлов: исходники, модель, выборки, отчёты и графики; размеры и SHA-256 — в манифесте"
+    },
+    "comprehensive": {
+      "scope": "Пакетная часть, тесты и сервисы мониторинга из git archive точного tree",
+      "duration_seconds": 741,
+      "exit_code": 1,
+      "results": {
+        "make-help": {"status": "PASS", "exit_code": 0, "seconds": 0.15},
+        "make-setup": {"status": "PASS", "exit_code": 0, "seconds": 49.36},
+        "make-all": {"status": "PASS", "exit_code": 0, "seconds": 81.78},
+        "make-test": {"status": "PASS", "exit_code": 0, "seconds": 281.65},
+        "make-dataset-missing-dir": {"status": "PASS", "exit_code": 2, "seconds": 0.12},
+        "make-train-missing-python": {"status": "PASS", "exit_code": 2},
+        "make-n-monitoring": {"status": "PASS", "exit_code": 0},
+        "ready-s0-healthy": {"status": "PASS", "exit_code": 0, "seconds": 20.33},
+        "alert-firing-s3-50": {"status": "PASS", "exit_code": 0, "seconds": 38.39},
+        "alert-firing-s3-70": {"status": "PASS", "exit_code": 0, "seconds": 38.40},
+        "switch-s0": {"status": "PASS", "exit_code": 0, "seconds": 1.40},
+        "alert-inactive-after-s0": {"status": "FAIL", "exit_code": 1, "seconds": 180.15, "timeout_seconds": 180},
+        "make-dataset-final": {"status": "PASS", "exit_code": 0, "seconds": 0.13}
+      },
+      "pytest": {"passed": 575, "failed": 0, "skipped": 0, "errors": 0, "xfailed": 0, "xpassed": 0},
+      "config_checks": "promtool check config: 1 файл правил, 2 правила; promtool test rules и amtool check-config пройдены",
+      "versions": "Python 3.12.3, CatBoost 1.2.10, scikit-learn 1.7.2, pandas 2.3.3, NumPy 2.2.6, promtool 3.13.5, amtool 0.35.1",
+      "metrics_expected_vs_actual": {
+        "f1_reference": [0.5462, 0.546181818],
+        "classification_threshold": [0.5504, 0.550441574],
+        "f1_s0": [0.5524, 0.552374049],
+        "f1_s1": [0.5549, 0.554875855],
+        "f1_s2": [0.6411, 0.6411443],
+        "f1_s3_50": [0.5083, 0.508323183],
+        "f1_s3_70": [0.4858, 0.485774947],
+        "alert_threshold": [0.53, 0.53]
+      },
+      "split_sha256_match_documented": true,
+      "crlf_in_checked_files": false
+    },
+    "diagnostic": {
+      "scope": "Повтор последовательности первоначального отказа на сохранённых модели, выборках и отчётах комплексного прогона без обучения и pytest; срок ожидания тот же, 180 с",
+      "exit_code": 0,
+      "results": {
+        "alert-inactive-after-s0": {"status": "PASS", "exit_code": 0, "seconds": 18.28},
+        "ready-s0-healthy-after-recovery": {"status": "PASS", "exit_code": 0, "seconds": 0.18},
+        "ready-exporter-stopped": {"status": "PASS", "exit_code": 1, "expected_exit_code": 1, "seconds": 30.16},
+        "alert-firing-model-metrics-unavailable": {"status": "PASS", "exit_code": 0, "seconds": 10.23},
+        "alert-inactive-model-metrics-unavailable": {"status": "PASS", "exit_code": 0, "seconds": 10.26},
+        "ready-s0-healthy-exporter-started": {"status": "PASS", "exit_code": 0, "seconds": 0.17},
+        "ready-alertmanager-stopped": {"status": "PASS", "exit_code": 1, "expected_exit_code": 1, "seconds": 30.16},
+        "ready-s0-healthy-alertmanager-started": {"status": "PASS", "exit_code": 0, "seconds": 0.18}
+      }
+    }
+  },
+  "source_reports_sha256": {
+    "comprehensive_report": "7fa7af4ebcab538412a5ae3bef4265b5c43035b65044ea383319907c530aa19a",
+    "diagnostic_report": "9f5fe09c491387e5acc88c709dad3965f1827e67d12c1c6e9c5a9a5ea02f6cef",
+    "preparation_checks": "99d780f6e14a318dda628bb46ba4359d23fe5bd307986abd905c2fb7d415dca2",
+    "preparation_manifest": "470d0cbf4d5ac072d9b200fcdb9933bd3db1d14e5f4ef148790edb45f77ad723"
+  },
+  "limitations": [
+    "Сервисы мониторинга запускались в испытательном Linux-контейнере, а не исходными make monitoring и docker-compose.yml; make monitoring и make stop текущей реализации не выполнялись, автоматический выбор S0 не проверен",
+    "Исходный exporter.Dockerfile не собирался; доставка в Telegram, веб-интерфейсы и снимки экрана не проверялись",
+    "Причина первоначального тайм-аута alert-inactive-after-s0 не установлена: в отчёте сохранены код и длительность без последней причины, выведенной src.monitoring_check; в диагностическом прогоне отказ не воспроизвёлся",
+    "Запуск выполнен из git archive точного tree, а не из рабочей копии Git: проверка git status до и после не выполнялась",
+    "Перечень предупреждений pytest в отчёт не включён; проверки непосредственно в Windows не выполнялись"
+  ]
+}

@@ -289,7 +289,8 @@ def save_splits(splits, directory=config.PROCESSED_DIR):
     paths = {}
     for name, part in splits.items():
         path = directory / f"{name}.csv"
-        part[config.PROCESSED_COLUMNS].to_csv(path, index=False)
+        # LF и в Windows: SHA-256 выборок совпадают на разных ОС (по умолчанию os.linesep).
+        part[config.PROCESSED_COLUMNS].to_csv(path, index=False, lineterminator="\n")
         paths[name] = path
     return paths
 
