@@ -425,9 +425,9 @@ labels = model.predict(data)                          # proba >= порога и
 |---|---|
 | Презентация PowerPoint с заметками докладчика | [ML_Model_Monitoring_Presentation.pptx](docs/presentation/ML_Model_Monitoring_Presentation.pptx) |
 | PDF-версия презентации | [ML_Model_Monitoring_Presentation.pdf](docs/presentation/ML_Model_Monitoring_Presentation.pdf) |
-| Текст выступления (около 9,5 минуты), хронометраж и ответы на вопросы | [ML_Model_Monitoring_Defense_Script.docx](docs/presentation/ML_Model_Monitoring_Defense_Script.docx) · [ML_Model_Monitoring_Defense_Script.md](docs/presentation/ML_Model_Monitoring_Defense_Script.md) |
+| Текст выступления (основная часть около 10 минут), хронометраж и ответы на вопросы | [ML_Model_Monitoring_Defense_Script.docx](docs/presentation/ML_Model_Monitoring_Defense_Script.docx) · [ML_Model_Monitoring_Defense_Script.md](docs/presentation/ML_Model_Monitoring_Defense_Script.md) |
 
-Числа и снимки экрана на слайдах взяты из [experiment_results.md](docs/experiment_results.md) и `docs/images/`. PDF-версия отрисована без PowerPoint, поэтому шрифты в ней могут незначительно отличаться от исходной презентации.
+Числа и снимки экрана на слайдах взяты из [experiment_results.md](docs/experiment_results.md), `docs/images/` и `docs/evidence/issue-6/`. PDF-версия отрисована без PowerPoint, поэтому шрифты в ней могут незначительно отличаться от исходной презентации.
 
 ## Документы
 
