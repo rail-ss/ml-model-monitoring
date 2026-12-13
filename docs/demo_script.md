@@ -63,13 +63,13 @@
 ### 8. Мониторинг F1 в Prometheus (1 мин)
 
 - **Команда:** `curl -fsS http://127.0.0.1:8000/metrics | grep '^ml_model_f1_'`.
-- **Ожидается:** `ml_model_f1_score{intensity="",scenario="S0"} 0.5524…`, `ml_model_f1_reference 0.5462…`, `ml_model_f1_threshold 0.53`. В Prometheus `ml_model_f1_score` — один ряд S0, алертов нет.
+- **Ожидается:** `ml_model_f1_score{intensity="",scenario="S0"} 0.5523740485683218`, `ml_model_f1_reference 0.5461818181818182`, `ml_model_f1_threshold 0.53`. В Prometheus `ml_model_f1_score` — один ряд S0, алертов нет.
 - **Пояснить:** экспортёр рассчитывает F1 по прогнозам сохранённой модели, готовые значения из отчётов не публикуются; при ошибке ряд не публикуется, а не заменяется нулём.
 
 ### 9. Переключение на S3 (1 мин)
 
 - **Команды:** `make switch SCENARIO=S3`, затем `.venv/bin/python -m src.monitoring_check alert ModelF1Degradation --state firing --scenario S3` — ожидание до 3 мин, выполняется на этапе 10.
-- **Ожидается:** «Активный сценарий: S3»; через 10–20 с в Prometheus `ml_model_f1_score{scenario="S3",intensity="50"}` = 0,5083; команда ожидания печатает `Prometheus — pending (S3, 50%)`, на `/alerts` `ModelF1Degradation` в состоянии Pending.
+- **Ожидается:** «Активный сценарий: S3»; через 10–20 с в Prometheus `ml_model_f1_score{scenario="S3",intensity="50"}` = 0.5083231831100284; команда ожидания печатает `Prometheus — pending (S3, 50%)`, на `/alerts` `ModelF1Degradation` в состоянии Pending.
 - **Пояснить:** перезапуск сервисов не нужен, экспортёр перечитывает файл сценария при каждом опросе. Можно дополнительно показать S1 или S2: F1 выше порога, алерта нет.
 
 ### 10. Алерт и уведомление в Telegram (1–2 мин)

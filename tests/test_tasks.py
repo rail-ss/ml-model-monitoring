@@ -12,6 +12,7 @@
 """
 
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -25,7 +26,10 @@ import pytest
 
 from src import config, tasks
 
-STAGE_MODULES = [module for _, _, module in tasks.STAGES.values()]
+# Эталонный порядок этапов 2–8 make all по описанию задачи, независимо от tasks.STAGES:
+# перестановка этапов в реализации обнаруживается сравнением фактических вызовов с ним.
+STAGE_MODULES = ["src.prepare_data", "src.train", "src.verify_model", "src.generate_drift",
+                 "src.monitor_drift", "src.evaluate_fairness", "src.quality_experiment"]
 TRAINING = ("src.prepare_data", "src.train")
 SUCCESS = "Полный цикл завершён"
 DATASET = "default of credit card clients.xls"
@@ -35,10 +39,13 @@ CONFIG_OK = ("  SUCCESS: 1 rule files found\n"
              "  SUCCESS: 2 rules found\n")
 # Вывод promtool check config, когда шаблон rule_files не нашёл файлов: код возврата 0.
 CONFIG_NO_RULES = " SUCCESS: prometheus.yml is valid prometheus config file syntax\n"
-FAKE_STAGE = '''import os, sys
+FAKE_STAGE = '''import json, os, sys
 name = __spec__.name
 with open(os.environ["CALLS_LOG"], "a", encoding="utf-8") as log:
     log.write(name + "\\n")
+if os.environ.get("ARGS_LOG"):
+    with open(os.environ["ARGS_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps([name, *sys.argv[1:]], ensure_ascii=False) + "\\n")
 sys.exit(3 if os.environ.get("FAIL_MODULE") == name else 0)
 '''
 
@@ -75,11 +82,19 @@ def project(tmp_path):
 
 def run_tasks(project, *args, env=None):
     log = project / "calls.log"
+    (project / "args.log").unlink(missing_ok=True)
     result = subprocess.run([sys.executable, "-m", "src.tasks", *args], cwd=project,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=120,
                             env={**os.environ, "PYTHONUTF8": "1", "CALLS_LOG": str(log),
-                                 **(env or {})})
+                                 "ARGS_LOG": str(project / "args.log"), **(env or {})})
     return result, log.read_text(encoding="utf-8").split() if log.exists() else []
+
+
+def stage_args(project):
+    """Аргументы командной строки, с которыми запускались подставные модули этапов."""
+    log = project / "args.log"
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return {name: args for name, *args in map(json.loads, lines)}
 
 
 # --- make all и этапы -------------------------------------------------------------------------
@@ -133,6 +148,44 @@ def test_dataset_respects_raw_dir(project, tmp_path):
     assert result.returncode == 1
     assert "контрольная сумма не совпадает" in result.stderr
     assert run_tasks(project, "dataset")[0].returncode == 0
+
+
+def test_default_dataset_path_matches_config(monkeypatch):
+    monkeypatch.delenv("RAW_DIR", raising=False)
+    assert tasks.DATASET_FILE == config.RAW_DATA_PATH.name
+    assert tasks.dataset_path() == config.RAW_DATA_PATH
+
+
+@pytest.mark.parametrize("command", [["data"], ["all"], ["stage", "prepare"]])
+@pytest.mark.parametrize("other_dir", [False, True])
+def test_prepare_loads_checked_dataset(project, tmp_path, command, other_dir):
+    """Этап 2 получает через --raw тот же файл, контрольную сумму которого проверил этап 1."""
+    raw = project / "data" / "raw"
+    env = None
+    if other_dir:
+        raw = tmp_path / "другой каталог" / "raw"
+        write_dataset(raw, b"another dataset")
+        env = {"RAW_DIR": str(raw)}
+    result, calls = run_tasks(project, *command, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "src.prepare_data" in calls
+    args = stage_args(project)
+    assert args["src.prepare_data"][0] == "--raw"
+    assert Path(args["src.prepare_data"][1]).resolve() == (raw / DATASET).resolve()
+    assert all(not rest for name, rest in args.items() if name != "src.prepare_data")
+
+
+def test_data_rejects_sums_without_dataset(project, tmp_path):
+    """SHA256SUMS в RAW_DIR без файла датасета: он не проверен, и этап 2 не запускается."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "other.xls").write_bytes(b"other")
+    (raw / "SHA256SUMS").write_text(f"{hashlib.sha256(b'other').hexdigest()}  other.xls\n",
+                                    encoding="utf-8")
+    result, calls = run_tasks(project, "data", env={"RAW_DIR": str(raw)})
+    assert result.returncode == 1
+    assert calls == []
+    assert f"{DATASET}: нет в" in result.stderr
 
 
 @pytest.mark.parametrize("line, valid", [

@@ -46,7 +46,7 @@ def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(to_jsonable(data), ensure_ascii=False, indent=2, allow_nan=False)
-    # Перенос строки LF и в Windows: файлы результатов совпадают побайтно на разных ОС.
+    # Перенос строки LF и в Windows: перевод строки в отчётах не зависит от ОС.
     path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 

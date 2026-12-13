@@ -38,6 +38,10 @@ STAGES = {
     "quality": ("8/8", "Эксперименты F1 от PSI и графики", "src.quality_experiment"),
 }
 
+# Исходный датасет (имя как в src/config.py): этап 1 проверяет, а этап 2 загружает один и тот
+# же файл из каталога RAW_DIR.
+DATASET_FILE = "default of credit card clients.xls"
+
 # Артефакты make all, без которых мониторинг не запускается.
 MONITORING_INPUTS = ("models/catboost_model.cbm", "models/model_metadata.json",
                      "reports/drift/scenarios.json", "reports/drift/degradation_experiment.json",
@@ -222,13 +226,26 @@ def verify_checksums(sums_file):
     return results
 
 
+def raw_dir():
+    return os.environ.get("RAW_DIR", "data/raw")
+
+
+def dataset_path():
+    """Файл датасета, который проверяет этап 1 и загружает этап 2."""
+    return ROOT / raw_dir() / DATASET_FILE
+
+
 def dataset():
     """Этап 1: исходный датасет хранится в Git; проверяются наличие и SHA-256 файла."""
-    raw = os.environ.get("RAW_DIR", "data/raw")
-    print(f"\n==> [1/8] Проверка исходного датасета: {Path(raw, 'SHA256SUMS').as_posix()}")
+    raw = raw_dir()
+    sums = Path(raw, "SHA256SUMS").as_posix()
+    print(f"\n==> [1/8] Проверка исходного датасета: {sums}")
     try:
-        for line in verify_checksums(ROOT / raw / "SHA256SUMS"):
+        checked = verify_checksums(ROOT / raw / "SHA256SUMS")
+        for line in checked:
             print(line)
+        if f"{DATASET_FILE}: OK" not in checked:
+            raise ValueError(f"{DATASET_FILE}: нет в {sums}")
     except ValueError as error:
         print(error, file=sys.stderr)
         fail(f"ОШИБКА [1/8]: исходный файл отсутствует или изменён. Восстановите его из Git: "
@@ -238,7 +255,8 @@ def dataset():
 def stage(name):
     number, title, module = STAGES[name]
     print(f"\n==> [{number}] {title}: python -m {module}", flush=True)
-    code = python_module(module).returncode
+    args = ("--raw", str(dataset_path())) if name == "prepare" else ()
+    code = python_module(module, *args).returncode
     if code != 0:
         fail(f"\nОШИБКА [{number}] {title}: python -m {module} завершился с кодом {code}. "
              f"Следующие этапы не выполнялись.", code)
