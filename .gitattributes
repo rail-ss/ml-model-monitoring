@@ -4,3 +4,6 @@
 *.xls binary
 *.png binary
 *.cbm binary
+*.pptx binary
+*.docx binary
+*.pdf binary

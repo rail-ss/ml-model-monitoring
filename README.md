@@ -110,6 +110,7 @@ flowchart LR
     ├── incident_response.md   реагирование на события мониторинга
     ├── demo_script.md         сценарий демонстрации, вопросы и ответы
     ├── images/                графики, скриншоты Evidently, Prometheus и Alertmanager
+    ├── presentation/          презентация для защиты (PPTX, PDF) и текст выступления
     ├── evidence/issue-6/      скриншоты испытаний 02.12.2026, в том числе Telegram
     └── evidence/issue-7/      указатель доказательств и выписки из отчётов испытаний
 ```
@@ -415,6 +416,18 @@ labels = model.predict(data)                          # proba >= порога и
 ![F1 модели в Prometheus: норма S0, деградация S3 и восстановление](docs/images/prometheus_f1_degradation_recovery.png)
 
 Подробно, с привязкой к испытаниям, — [experiment_results.md, «Сквозная проверка мониторинга»](docs/experiment_results.md#сквозная-проверка-мониторинга).
+
+## Материалы для защиты
+
+Презентация результатов проекта (15 основных и 3 резервных слайда) и текст выступления — в каталоге [`docs/presentation/`](docs/presentation/).
+
+| Материал | Файл |
+|---|---|
+| Презентация PowerPoint с заметками докладчика | [ML_Model_Monitoring_Presentation.pptx](docs/presentation/ML_Model_Monitoring_Presentation.pptx) |
+| PDF-версия презентации | [ML_Model_Monitoring_Presentation.pdf](docs/presentation/ML_Model_Monitoring_Presentation.pdf) |
+| Текст выступления (около 9,5 минуты), хронометраж и ответы на вопросы | [ML_Model_Monitoring_Defense_Script.docx](docs/presentation/ML_Model_Monitoring_Defense_Script.docx) · [ML_Model_Monitoring_Defense_Script.md](docs/presentation/ML_Model_Monitoring_Defense_Script.md) |
+
+Числа и снимки экрана на слайдах взяты из [experiment_results.md](docs/experiment_results.md) и `docs/images/`. PDF-версия отрисована без PowerPoint, поэтому шрифты в ней могут незначительно отличаться от исходной презентации.
 
 ## Документы
 
